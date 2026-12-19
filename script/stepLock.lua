@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v12"
+local VERSION = "v13"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -179,6 +179,8 @@ local READ_RETRY_MS, READ_TRIES = 100, 30
 local REREAD_MS = 3000       -- on a step press, read the clip again if the last read is older than this
 local reading = nil
 local lastRead = 0
+local knownSize = nil   -- event count of the clip when the lock list last matched it (nil = not in step)
+local function noteSize() if knownSize ~= nil then knownSize = try(function() return events().GetSize() end) end end
 
 local function startRefresh()
     local key, trackName = currentKey()
@@ -216,6 +218,7 @@ local function adoptLocks(r, text, byIndex)
     end
     locksByKey[r.key] = new
     locks = new
+    knownSize = r.size
     log(string.format("clip read: %d locks, %d parameters with recorded automation left alone (%s, %d ms)",
         nLocks, nForeign, info, since(t0)))
 end
@@ -241,6 +244,7 @@ local function pollRefresh()
     lastRead = now()
     log(string.format("track '%s' plugin=%s parameters=%d (%d ms, %d tries, %d KB)", tostring(r.name),
         tostring(plugin), n, since(r.t0), r.tries, #text // 1024))
+    knownSize = r.size   -- even if the clip can't be matched: don't save again until the clip changes
     local ok, err = pcall(adoptLocks, r, text, byIndex)
     if not ok then log("reading the clip failed: " .. tostring(err)) end
 end
@@ -355,11 +359,13 @@ local function commit(e)
         if not L.steps[e.step] then return end
         L.steps[e.step] = nil
         rebuild(e.pid)
+        noteSize()
         log("removed " .. e.name .. " step " .. e.step .. " clip events=" .. tostring(events().GetSize()))
         return
     end
     L.steps[e.step] = { value = e.value, base = base }
     rebuild(e.pid)
+    noteSize()
     log("locked " .. e.name .. " (id " .. (ID_BASE + e.pid) .. ") step " .. e.step .. " = " ..
         string.format("%.3f", e.value) .. " (base " .. string.format("%.3f", base) ..
         ") clip events=" .. tostring(events().GetSize()))
@@ -386,6 +392,7 @@ local function clearAll()
     for pid, L in pairs(locks) do if L.foreign then keep[pid] = L end end
     locksByKey[curKey or ""] = keep
     locks, pending = keep, {}
+    noteSize()
     log("cleared the locks on this track and clip (" .. n .. " events)")
 end
 
@@ -425,6 +432,7 @@ local function checkTrack()
     local key = currentKey()
     if key ~= curKey then
         curKey = key
+        knownSize = nil
         locksByKey[key] = locksByKey[key] or {}
         locks, pending = locksByKey[key], {}
         refreshAt = now()
@@ -469,8 +477,10 @@ function P.HandleTimer()
     if was == 0 and nHeld > 0 then   -- first step down: remember every Q-Link's value
         local qs = mpc.controlSurface.qlinks
         for i = 0, nQ - 1 do local ok, v = pcall(qs[i].GetValue) if ok then snap[i] = v end end
-        -- and read the clip again if it may have changed (MPC's own editors, undo, another reload)
-        if not reading and curKey == mapKey and since(lastRead) >= REREAD_MS then
+        -- and read the clip again if it changed behind our back (MPC's own editors, undo): saving the track
+        -- shows a message on screen, so only when the event count differs from what we expect
+        local size = try(function() return events().GetSize() end)
+        if not reading and curKey == mapKey and since(lastRead) >= REREAD_MS and size ~= knownSize then
             local ok, err = pcall(startRefresh)
             if not ok then log("saving the track failed: " .. tostring(err)) end
         end
