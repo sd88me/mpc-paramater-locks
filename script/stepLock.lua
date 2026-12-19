@@ -152,6 +152,8 @@ local function onQLink(idx)
     end
     local val = q.GetValue()
     if isOurValue(pid, val) then return end
+    -- MPC re-sends every Q-Link's value at times (saving a track does it) without anything moving
+    if snap[idx] and math.abs(val - snap[idx]) < EPS then return end
     for s = 1, 16 do
         if held[s] then
             local L = locks[pid]
@@ -313,7 +315,11 @@ local function saveTrackTest()
 end
 
 function P.OnLoad()
-    pcall(dumpHidden)
+    -- probe v9: can a script load a native library? (load only, never call what it returns)
+    local ok1, r1, e1 = pcall(package.loadlib, "/usr/lib/libz.so.1", "*")
+    log("DIAG loadlib libz '*' ok=" .. tostring(ok1) .. " r=" .. tostring(r1) .. " err=" .. tostring(e1))
+    local ok2, r2, e2 = pcall(package.loadlib, "/usr/lib/libz.so.1", "zlibVersion")
+    log("DIAG loadlib libz zlibVersion ok=" .. tostring(ok2) .. " type=" .. type(r2) .. " err=" .. tostring(e2))
     local qs = mpc.controlSurface.qlinks
     nQ = qs.GetNumQLinks()
     for i = 0, nQ - 1 do
@@ -321,7 +327,7 @@ function P.OnLoad()
         pcall(function() qs[idx].ValueString:listen(function() onQLink(idx) end, T) end)
     end
     P.timer.Start(50)
-    log("loaded v8-probe")
+    log("loaded v9-probe")
 end
 
 function P.OnUnload()
@@ -350,12 +356,6 @@ function P.HandleTimer()
     for i = #writes, 1, -1 do
         local w = writes[i]
         if since(w.at) >= WRITE_DELAY_MS then table.remove(writes, i) commit(nil, w.e) end
-    end
-    if held[13] and held[14] then
-        diagSince = diagSince or now()
-        if diagSince ~= -1 and since(diagSince) >= CLEAR_MS then diagSince = -1 pcall(saveTrackTest) end
-    else
-        diagSince = nil
     end
     if held[15] and held[16] then
         clearSince = clearSince or now()
