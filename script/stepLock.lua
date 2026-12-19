@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v11"
+local VERSION = "v12"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -22,6 +22,7 @@ local RESTORE_LIVE = true     -- put the live parameter back to its old value af
 local CLEAR_MS     = 2000
 local LOCK_WHILE_PLAYING = true   -- playback moves the knobs too; changes equal to a value we wrote are taken as playback
 local EPS = 0.002                 -- how close counts as 'the same value'
+local SNAP = 0.02                 -- a lock turned back to within this of the unlocked value is removed
 local WRITE_DELAY_MS = 150   -- wait after restoring the live value, before writing events
 local TRACK_POLL_MS = 500    -- how often to check whether the selected track or clip changed
 local REFRESH_DELAY_MS = 300 -- wait this long after a change before reading the track
@@ -73,28 +74,150 @@ local function ensureHelper()
 end
 
 local function parseMap(text)
-    local map, n = {}, 0
+    local map, byIndex, n = {}, {}, 0
     for aidx, name in text:gmatch('"parameterIndex"%s*:%s*"[^"]*"%s*,%s*"automationIndex"%s*:%s*(%-?%d+)%s*,'
             .. '%s*"value"%s*:%s*[^,]-,%s*"name"%s*:%s*"([^"]*)"') do
-        if map[name] == nil then map[name] = tonumber(aidx) n = n + 1 end
+        local i = tonumber(aidx)
+        if map[name] == nil then map[name] = i n = n + 1 end
+        if byIndex[i] == nil then byIndex[i] = name end
     end
     local plugin = text:match('"description"%s*:%s*{%s*"version"%s*:%s*%d+%s*,%s*"name"%s*:%s*"([^"]*)"')
-    return map, n, plugin
+    return map, n, plugin, byIndex
+end
+
+-- The JSON array stored under "name" (first occurrence), cut out by bracket matching so only that part
+-- has to go through the (pure Lua) JSON decoder.
+local function extractArray(text, name)
+    local s = text:find('"' .. name .. '"%s*:%s*%[')
+    if not s then return nil end
+    local i = text:find("[", s, true)
+    local depth, pos = 0, i
+    while true do
+        local j = text:find('[%[%]{}"]', pos)
+        if not j then return nil end
+        local c = text:sub(j, j)
+        if c == '"' then
+            local k = j + 1
+            while true do
+                local q = text:find('["\\]', k)
+                if not q then return nil end
+                if text:sub(q, q) == "\\" then k = q + 2 else pos = q + 1 break end
+            end
+        else
+            depth = depth + ((c == "[" or c == "{") and 1 or -1)
+            pos = j + 1
+            if depth == 0 then return text:sub(i, j) end
+        end
+    end
+end
+
+-- Which saved clip is the selected one: it must have as many events as the selected clip has now, and
+-- its key must match the selected row (logged, so the key/row relation can be checked).
+local function chooseClip(clips, row, size)
+    local match, keys = {}, {}
+    for _, c in ipairs(clips) do
+        local evs = (c.value and c.value.eventList and c.value.eventList.events) or {}
+        keys[#keys + 1] = tostring(c.key) .. ":" .. #evs
+        if #evs == size then match[#match + 1] = c end
+    end
+    local info = "row=" .. tostring(row) .. " size=" .. tostring(size) .. " clips=" .. table.concat(keys, ",")
+    for _, c in ipairs(match) do if row ~= nil and c.key == row then return c, info .. " -> key=row" end end
+    for _, c in ipairs(match) do if row ~= nil and c.key == row + 1 then return c, info .. " -> key=row+1" end end
+    if row == nil and #match == 1 then return match[1], info .. " -> only match" end
+    return nil, info .. " -> no match"
+end
+
+-- Turn the clip's program-automation events into locks. A parameter is taken over only if all its events
+-- sit on step starts inside bar 1 (plus the restore at the start of bar 2); anything else is automation
+-- someone recorded, and the parameter is left alone ("foreign").
+local function buildLocks(evs, byIndex)
+    local per = {}
+    for _, e in ipairs(evs) do
+        local a = e.type == 2 and e.automation
+        if a and a.note == 256 and a.parameter >= ID_BASE then
+            local pid = a.parameter - ID_BASE
+            per[pid] = per[pid] or {}
+            table.insert(per[pid], { t = e.time, v = a.value })
+        end
+    end
+    local out, nLocks, nForeign = {}, 0, 0
+    local last = BAR_OFFSET + 16 * PULSES
+    for pid, list in pairs(per) do
+        table.sort(list, function(x, y) return x.t < y.t end)
+        local name = byIndex[pid] or ("parameter " .. pid)
+        local ok = true
+        for _, x in ipairs(list) do
+            if x.t % PULSES ~= 0 or x.t < BAR_OFFSET or x.t > last then ok = false end
+        end
+        -- base = the most common value (it sits at time 0 and after every run of locks); a tie goes to the
+        -- last event, which is always a restore
+        local counts, base, best = {}, list[#list].v, 0
+        for _, x in ipairs(list) do
+            local k = string.format("%.4f", x.v)
+            counts[k] = (counts[k] or 0) + 1
+            if counts[k] > best then best, base = counts[k], x.v end
+        end
+        if counts[string.format("%.4f", list[#list].v)] == best then base = list[#list].v end
+        local L = { name = name, steps = {}, ev = {} }
+        for _, x in ipairs(list) do
+            L.ev[x.t] = { value = x.v }           -- no handle yet: taken over when first changed
+            if math.abs(x.v - base) >= EPS then
+                local s = (x.t - BAR_OFFSET) // PULSES + 1
+                if s > 16 then ok = false else L.steps[s] = { value = x.v, base = base } end
+            end
+        end
+        if not ok then L = { name = name, foreign = true, steps = {}, ev = {} } nForeign = nForeign + 1
+        else for _ in pairs(L.steps) do nLocks = nLocks + 1 end end
+        out[pid] = L
+    end
+    return out, nLocks, nForeign
 end
 
 -- MPC writes the saved track in the background, so reading is two steps: save, then ask the helper
 -- every READ_RETRY_MS until the file is complete.
 local READ_RETRY_MS, READ_TRIES = 100, 30
+local REREAD_MS = 3000       -- on a step press, read the clip again if the last read is older than this
 local reading = nil
+local lastRead = 0
 
 local function startRefresh()
     local key, trackName = currentKey()
-    paramMap, mapKey, mapPlugin = {}, key, nil
+    if key ~= mapKey then paramMap, mapKey, mapPlugin = {}, key, nil end
     if not ensureHelper() then return end
-    ignoreUntil = now() + 600   -- saving makes MPC re-send every Q-Link value
+    -- saving makes MPC re-send every Q-Link value; onQLink drops values that did not change
+    local size = try(function() return events().GetSize() end)
+    local row = try(mpc.clipMatrix.GetSelectedClipRow)
     local ok, res = pcall(mpc.project.SaveTrack, trackName, TRACK_XTK)
     if not ok or res == false then log("SaveTrack failed: " .. tostring(res)) return end
-    reading = { key = key, name = trackName, t0 = now(), tries = 0, at = now() }
+    reading = { key = key, name = trackName, t0 = now(), tries = 0, at = now(), size = size, row = row }
+end
+
+-- Replace this clip's lock list with what the clip holds, keeping the handles of events we made.
+local function adoptLocks(r, text, byIndex)
+    local t0 = now()
+    local arr = extractArray(text, "sharedClipMap")
+    if not arr then log("no clips found in the saved track") return end
+    local ok, clips = pcall(JSON.decode, arr)
+    if not ok or type(clips) ~= "table" then log("clip list unreadable: " .. tostring(clips)) return end
+    local clip, info = chooseClip(clips, r.row, r.size)
+    if not clip then log("existing locks not read: " .. info) return end
+    local evs = (clip.value.eventList and clip.value.eventList.events) or {}
+    local new, nLocks, nForeign = buildLocks(evs, byIndex)
+    local old = locks
+    for pid, L in pairs(new) do
+        local o = old[pid]
+        if o and not L.foreign then
+            L.qi = o.qi
+            for t, e in pairs(L.ev) do
+                local oe = o.ev[t]
+                if oe and oe.enc and math.abs(oe.value - e.value) < 1e-6 then e.enc = oe.enc end
+            end
+        end
+    end
+    locksByKey[r.key] = new
+    locks = new
+    log(string.format("clip read: %d locks, %d parameters with recorded automation left alone (%s, %d ms)",
+        nLocks, nForeign, info, since(t0)))
 end
 
 local function pollRefresh()
@@ -113,10 +236,13 @@ local function pollRefresh()
     end
     reading = nil
     if r.key ~= curKey then refreshAt = now() return end   -- the track changed meanwhile: read again
-    local map, n, plugin = parseMap(text)
+    local map, n, plugin, byIndex = parseMap(text)
     paramMap, mapKey, mapPlugin = map, r.key, plugin
+    lastRead = now()
     log(string.format("track '%s' plugin=%s parameters=%d (%d ms, %d tries, %d KB)", tostring(r.name),
         tostring(plugin), n, since(r.t0), r.tries, #text // 1024))
+    local ok, err = pcall(adoptLocks, r, text, byIndex)
+    if not ok then log("reading the clip failed: " .. tostring(err)) end
 end
 
 -- ------------------------------------------------------------ locks
@@ -137,10 +263,35 @@ local function paramBase(pid)
     return nil
 end
 
-local function removeEvents(L)
+-- An event read from the saved track has no handle. Creating the same event again gives one: MPC keeps a
+-- single event per parameter and time. If MPC made a second event instead, undo that and leave the
+-- parameter alone.
+local function handleFor(pid, L, t, e)
+    if e.enc then return e.enc end
+    local ev = events()
+    local before = ev.GetSize()
+    local ok, enc = pcall(function() return ev.CreateProgramAutomationEvent(ID_BASE + pid, L.name, t, e.value) end)
+    if not ok or not enc or enc == "" then log("taking over the event at t=" .. t .. " failed: " .. tostring(enc)) return nil end
+    local after = ev.GetSize()
+    if after ~= before then
+        pcall(function() ev.DeleteEvent(enc) end)
+        log(string.format("taking over %s t=%d made a second event (%d -> %d, now %d); leaving it alone",
+            L.name, t, before, after, ev.GetSize()))
+        L.foreign = true
+        return nil
+    end
+    e.enc = enc
+    return enc
+end
+
+local function removeEvents(pid, L)
     for t, e in pairs(L.ev) do
-        local ok, err = pcall(function() events().DeleteEvent(e.enc) end)
-        if not ok then log("DeleteEvent failed " .. tostring(err)) end
+        local enc = handleFor(pid, L, t, e)
+        if L.foreign then return end
+        if enc then
+            local ok, err = pcall(function() events().DeleteEvent(enc) end)
+            if not ok then log("DeleteEvent failed " .. tostring(err)) end
+        end
         L.ev[t] = nil
     end
 end
@@ -153,8 +304,8 @@ local function rebuild(pid)
     local steps = {}
     for s in pairs(L.steps) do steps[#steps + 1] = s end
     table.sort(steps)
-    local want = {}   -- time -> value
-    if BAR_OFFSET + (steps[1] - 1) * PULSES > 0 then want[0] = L.steps[steps[1]].base end
+    local want = {}   -- time -> value (no steps left: nothing wanted, every event goes)
+    if steps[1] and BAR_OFFSET + (steps[1] - 1) * PULSES > 0 then want[0] = L.steps[steps[1]].base end
     for _, s in ipairs(steps) do
         local t0 = BAR_OFFSET + (s - 1) * PULSES
         want[t0] = L.steps[s].value
@@ -162,8 +313,12 @@ local function rebuild(pid)
     end
     for t, e in pairs(L.ev) do                       -- 1. drop times no longer wanted
         if want[t] == nil then
-            local ok, err = pcall(function() events().DeleteEvent(e.enc) end)
-            if not ok then log("DeleteEvent failed " .. tostring(err)) end
+            local enc = handleFor(pid, L, t, e)
+            if L.foreign then return end
+            if enc then
+                local ok, err = pcall(function() events().DeleteEvent(enc) end)
+                if not ok then log("DeleteEvent failed " .. tostring(err)) end
+            end
             L.ev[t] = nil
         end
     end
@@ -175,8 +330,10 @@ local function rebuild(pid)
         if e and math.abs(e.value - v) < 1e-6 then
             -- unchanged: leave it alone
         elseif e then                                -- 2. same time, new value: change it in place
-            local ok, enc = pcall(function() return events().SetAutomationValue(e.enc, v) end)
-            if ok and enc and enc ~= "" then L.ev[t] = { enc = enc, value = v }
+            local h = handleFor(pid, L, t, e)
+            if L.foreign then return end
+            local ok, enc = pcall(function() return events().SetAutomationValue(h, v) end)
+            if h and ok and enc and enc ~= "" then L.ev[t] = { enc = enc, value = v }
             else log("SetAutomationValue failed t=" .. t .. " " .. tostring(enc)) end
         else                                         -- 3. new time: create it
             local ok, enc = pcall(function()
@@ -192,10 +349,19 @@ local function commit(e)
     if e.key ~= curKey then log("track or clip changed before the lock was written; dropped") return end
     local L = locks[e.pid]
     if not L then L = { name = e.name, qi = e.qi, steps = {}, ev = {} } locks[e.pid] = L end
-    L.steps[e.step] = { value = e.value, base = paramBase(e.pid) or e.base }
+    if L.foreign then log(e.name .. " has recorded automation in this clip; not touching it") return end
+    local base = paramBase(e.pid) or e.base
+    if math.abs(e.value - base) < SNAP then          -- turned back to the unlocked value: remove the lock
+        if not L.steps[e.step] then return end
+        L.steps[e.step] = nil
+        rebuild(e.pid)
+        log("removed " .. e.name .. " step " .. e.step .. " clip events=" .. tostring(events().GetSize()))
+        return
+    end
+    L.steps[e.step] = { value = e.value, base = base }
     rebuild(e.pid)
     log("locked " .. e.name .. " (id " .. (ID_BASE + e.pid) .. ") step " .. e.step .. " = " ..
-        string.format("%.3f", e.value) .. " (base " .. string.format("%.3f", L.steps[e.step].base) ..
+        string.format("%.3f", e.value) .. " (base " .. string.format("%.3f", base) ..
         ") clip events=" .. tostring(events().GetSize()))
 end
 
@@ -213,9 +379,13 @@ end
 
 local function clearAll()
     local n = 0
-    for _, L in pairs(locks) do for _ in pairs(L.ev) do n = n + 1 end removeEvents(L) end
-    locksByKey[curKey or ""] = {}
-    locks, pending = locksByKey[curKey or ""], {}
+    for pid, L in pairs(locks) do
+        if not L.foreign then for _ in pairs(L.ev) do n = n + 1 end removeEvents(pid, L) end
+    end
+    local keep = {}
+    for pid, L in pairs(locks) do if L.foreign then keep[pid] = L end end
+    locksByKey[curKey or ""] = keep
+    locks, pending = keep, {}
     log("cleared the locks on this track and clip (" .. n .. " events)")
 end
 
@@ -232,14 +402,16 @@ local function onQLink(idx)
     local pid = paramMap[name]
     if not pid then
         local w = tostring(mapKey) .. "|" .. name
-        if not warned[w] then
+        if not warned[w] and not reading then
             warned[w] = true
             refreshAt = now()   -- the plugin may have changed on this track: read it again once the steps are up
             log("no automation number for '" .. name .. "' on this track (plugin " .. tostring(mapPlugin) .. ")")
         end
         return
     end
-    if isOurValue(pid, val) then return end
+    -- while playing, the knob also moves to lock values and the base by itself: ignore exactly those values
+    -- (to remove a lock while playing, stop just short of the old value; SNAP catches it)
+    if try(mpc.sequencer.IsPlaying) and isOurValue(pid, val) then return end
     for s = 1, 16 do
         if held[s] then
             local base = paramBase(pid) or snap[idx] or val
@@ -268,6 +440,14 @@ function P.OnLoad()
     end
     P.timer.Start(50)
     log("loaded " .. VERSION .. " helper=" .. NATIVE)
+    -- probe: can a script tell that Erase or Shift is held? (the docs list no such function)
+    for _, b in ipairs({ "erase", "shift" }) do
+        local o = try(function() return mpc.controlSurface[b] end)
+        local out = {}
+        if type(o) == "table" then for k, v in pairs(o) do out[#out + 1] = tostring(k) .. ":" .. type(v) end end
+        table.sort(out)
+        log("DIAG button " .. b .. ": " .. (o == nil and "nil" or table.concat(out, " ")))
+    end
 end
 
 function P.OnUnload()
@@ -289,6 +469,11 @@ function P.HandleTimer()
     if was == 0 and nHeld > 0 then   -- first step down: remember every Q-Link's value
         local qs = mpc.controlSurface.qlinks
         for i = 0, nQ - 1 do local ok, v = pcall(qs[i].GetValue) if ok then snap[i] = v end end
+        -- and read the clip again if it may have changed (MPC's own editors, undo, another reload)
+        if not reading and curKey == mapKey and since(lastRead) >= REREAD_MS then
+            local ok, err = pcall(startRefresh)
+            if not ok then log("saving the track failed: " .. tostring(err)) end
+        end
     end
     if nHeld == 0 and since(lastPoll) >= TRACK_POLL_MS then
         lastPoll = now()
@@ -302,8 +487,10 @@ function P.HandleTimer()
         local ok, err = pcall(startRefresh)
         if not ok then log("saving the track failed: " .. tostring(err)) end
     end
-    for key, e in pairs(pending) do
-        if since(e.t) >= SETTLE_MS then pending[key] = nil startCommit(e) end
+    if not reading then   -- the lock list is being replaced while a read runs: wait for it
+        for key, e in pairs(pending) do
+            if since(e.t) >= SETTLE_MS then pending[key] = nil startCommit(e) end
+        end
     end
     for i = #writes, 1, -1 do
         local w = writes[i]
