@@ -5,7 +5,7 @@
 --
 -- Which automation number belongs to a Q-Link: MPC keeps each plugin track's Q-Link layout (name and
 -- automation number of every parameter) in the track. The script saves the track to /tmp with
--- mpc.project.SaveTrack, the native helper steplock_native.so (next to this file) unpacks it into a
+-- mpc.project.SaveTrack, the native helper steplock_native_N.so (next to this file) unpacks it into a
 -- Lua file, and the script reads the table from it. So it works for any plugin, with no lists.
 --
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
@@ -29,7 +29,7 @@ local ID_BASE = 4096         -- plugin parameter automation id = 4096 + automati
 
 local SRC = (debug and debug.getinfo and debug.getinfo(1, "S").source) or ""
 local DIR = SRC:gsub("^@", ""):match("^(.*)/[^/]*$") or "."
-local NATIVE = DIR .. "/steplock_native.so"
+local NATIVE = DIR .. "/steplock_native_2.so"   -- versioned: MPC keeps an already loaded library by path
 local TRACK_XTK = "/tmp/steplock-track.xtk"   -- fixed in steplock_native.c too
 local TRACK_LUA = "/tmp/steplock-track.lua"
 
