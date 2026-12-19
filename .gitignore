@@ -1,1 +1,3 @@
 native/*.so
+# internal development notes (device details), kept local only
+docs/HANDOFF.md
