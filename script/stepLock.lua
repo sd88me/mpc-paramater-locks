@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v17"
+local VERSION = "v18"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -31,7 +31,10 @@ local ID_BASE = 4096         -- plugin parameter automation id = 4096 + automati
 
 local SRC = (debug and debug.getinfo and debug.getinfo(1, "S").source) or ""
 local DIR = SRC:gsub("^@", ""):match("^(.*)/[^/]*$") or "."
-local NATIVE = DIR .. "/steplock_native_2.so"   -- versioned: MPC keeps an already loaded library by path
+-- The helper, built for 64-bit and 32-bit ARM; the one that doesn't match the device fails to load.
+-- The number is the helper version: MPC keeps an already loaded library by path, so a changed helper gets a new name.
+local NATIVES = { DIR .. "/steplock_native_2_arm64.so", DIR .. "/steplock_native_2_armhf.so", DIR .. "/steplock_native_2.so" }
+local NATIVE = nil   -- the one that loaded
 local TRACK_XTK = "/tmp/steplock-track.xtk"   -- fixed in steplock_native.c too
 local TRACK_LUA = "/tmp/steplock-track.lua"
 
@@ -55,6 +58,12 @@ local function now() return P.timer.Now() end
 local function since(t) return (now() - t) & 0xFFFFFFFF end
 local function events() return mpc.clipMatrix.selectedClip.events end
 local function try(f, ...) local ok, v = pcall(f, ...) if ok then return v end return nil end
+-- MPC models expose the panel as mpc.controlSurface, the Force as mpc.force
+local function surface()
+    local cs = mpc.controlSurface
+    if cs and cs.qlinks then return cs end
+    return mpc.force
+end
 
 local function currentKey()
     local tr = mpc.tracks.currentTrack
@@ -67,9 +76,14 @@ end
 -- ------------------------------------------------------------ reading the track's Q-Link table
 local function ensureHelper()
     if not unpackFn and not nativeErr then
-        local f, err = package.loadlib(NATIVE, "steplock_unpack")
-        if f then unpackFn = f
-        else nativeErr = tostring(err) log("cannot load the helper " .. NATIVE .. ": " .. nativeErr) end
+        local errs = {}
+        for _, path in ipairs(NATIVES) do
+            local f, err = package.loadlib(path, "steplock_unpack")
+            if f then unpackFn, NATIVE = f, path break end
+            errs[#errs + 1] = tostring(err)
+        end
+        if unpackFn then log("helper " .. NATIVE)
+        else nativeErr = table.concat(errs, " | ") log("cannot load the helper: " .. nativeErr) end
     end
     return unpackFn ~= nil
 end
@@ -189,7 +203,7 @@ local function noteSize() if knownSize ~= nil then knownSize = try(function() re
 -- unchanged. Kept while the script runs.
 local mapCache = {}   -- key -> { map, byIndex, plugin, print, size }
 local function namesFit(map)
-    local qs = mpc.controlSurface.qlinks
+    local qs = surface().qlinks
     local n, found = 0, 0
     for i = 0, nQ - 1 do
         local name = try(function() return qs[i].TargetName.value end)
@@ -418,7 +432,7 @@ local function startCommit(e)
     local base = paramBase(e.pid) or e.base
     ignoreUntil = now() + 900
     if RESTORE_LIVE then
-        pcall(function() mpc.controlSurface.qlinks[e.qi].SetValue(base) end)
+        pcall(function() surface().qlinks[e.qi].SetValue(base) end)
     end
     writes[#writes + 1] = { e = e, at = now() }
 end
@@ -440,7 +454,7 @@ local function onQLink(idx)
     if nHeld == 0 then return end
     if not LOCK_WHILE_PLAYING and mpc.sequencer.IsPlaying() then return end
     if ((ignoreUntil - now()) & 0xFFFFFFFF) < 1000 then return end   -- our own SetValue / SaveTrack echo
-    local q = mpc.controlSurface.qlinks[idx]
+    local q = surface().qlinks[idx]
     local name = q.TargetName.value
     if name == nil or name == "" then return end
     local val = q.GetValue()
@@ -492,25 +506,26 @@ local function checkTrack()
 end
 
 function P.OnLoad()
-    local qs = mpc.controlSurface.qlinks
+    local qs = surface().qlinks
     nQ = qs.GetNumQLinks()
     for i = 0, nQ - 1 do
         local idx = i
         pcall(function() qs[idx].ValueString:listen(function() onQLink(idx) end, T) end)
     end
     P.timer.Start(50)
-    log("loaded " .. VERSION .. " helper=" .. NATIVE)
+    log("loaded " .. VERSION .. " surface=" .. (surface() == mpc.controlSurface and "controlSurface" or "force") ..
+        " stepButtons=" .. tostring(surface().stepSequencer ~= nil) .. " qlinks=" .. tostring(nQ))
 end
 
 function P.OnUnload()
     pcall(function() P.timer.Stop() end)
-    local qs = mpc.controlSurface.qlinks
+    local qs = surface().qlinks
     for i = 0, nQ - 1 do pcall(function() qs[i].ValueString:stopListening(T) end) end
     log("unloaded (locks already written stay in the clip)")
 end
 
 function P.HandleTimer()
-    local ss = mpc.controlSurface.stepSequencer
+    local ss = surface().stepSequencer
     local was = nHeld
     for n = 1, 16 do
         local ok, p = pcall(ss.IsPressed, n)
@@ -519,7 +534,7 @@ function P.HandleTimer()
         elseif not p and held[n] then held[n] = nil nHeld = nHeld - 1 end
     end
     if was == 0 and nHeld > 0 then   -- first step down: remember every Q-Link's value
-        local qs = mpc.controlSurface.qlinks
+        local qs = surface().qlinks
         for i = 0, nQ - 1 do local ok, v = pcall(qs[i].GetValue) if ok then snap[i] = v end end
         -- and read the clip again if it changed behind our back (MPC's own editors, undo): saving the track
         -- shows a message on screen, so only when the event count differs from what we expect

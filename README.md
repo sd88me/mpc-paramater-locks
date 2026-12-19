@@ -8,8 +8,9 @@ Step Lock is an MPC controller script (Lua) plus a small native helper library. 
 automation events into the clip, so the locks play back, save, load and export like automation you
 made by hand.
 
-> **Status: experimental.** Tested on an MPC Live III with MPC OS 3.11 only. It works for plugin tracks:
-> heard working on JN-106 with the current version, and on Mono-101 with an earlier version. Expect rough edges, and keep backups of projects you care about.
+> **Status: experimental.** Meant for MPC OS 3.11 standalone hardware in general (MPC Live, One, Key,
+> X and the Force). So far it has only been tested on an MPC Live III, where it works for plugin tracks.
+> On other models it may need small changes: please report what you find. Expect rough edges, and keep backups of projects you care about.
 
 ## How to use it
 
@@ -34,17 +35,20 @@ More:
 
 ## Install
 
-You need an MPC running MPC OS 3.11 with **Preferences > Unverified Controller Scripts** switched on.
+You need MPC OS 3.11 standalone hardware with **Preferences > Unverified Controller Scripts** switched on.
 
 1. Get the files:
-   - `script/stepLock.lua` and `script/stepLock.ini` from this repo,
-   - `steplock_native_2.so`: build it with `native/build.sh` (needs Docker with arm64 emulation).
-     A prebuilt copy will be attached to releases.
-2. Copy all three into a new folder `MPC Documents/Devices/Step Lock/` on the MPC's drive.
-3. Switch **Unverified Controller Scripts** off and on again so MPC loads the script.
+   - `script/stepLock.lua` and `script/stepLock.ini` from this repo;
+   - the helper library, both builds: `steplock_native_2_arm64.so` (64-bit models, such as the Live III) and
+     `steplock_native_2_armhf.so` (32-bit models, such as the Force). Build them with `native/build.sh`
+     (needs Docker with ARM emulation); prebuilt copies will be attached to releases. The script uses
+     whichever one fits the device, so you can copy both.
+2. Copy the files into a new folder `MPC Documents/Devices/Step Lock/` on the MPC's drive.
+3. Restart the MPC, or see the next paragraph.
 
-The `.ini` names the Live III's DIN-B MIDI port. Nothing is mapped on it; MPC only calls a script's start-up
-code on a rescan if the script has a port. On another model, put a port that model has in `input=` and `output=`.
+As shipped, the `.ini` names no MIDI port, so MPC starts the script when MPC starts. If you add a port your
+MPC has to `input=` and `output=` (an unused one; nothing is mapped on it), switching **Unverified Controller
+Scripts** off and on also restarts the script, which is handy while trying versions.
 
 ## How it works
 
@@ -95,8 +99,9 @@ code on a rescan if the script has a port. On another model, put a port that mod
 - **The save box** appears the first time each track is read after the script loads.
 - **Depends on `package.loadlib`.** If a future MPC OS update stops scripts from loading native libraries,
   the parameter lookup stops working.
-- **MPC OS 3.11, Live III only so far.** The Force and other models are untested. The Force needs a 32-bit
-  build of the helper.
+- **Tested on the MPC Live III only.** The script picks the Force's panel API (`mpc.force`) when there is no
+  `mpc.controlSurface`, and a 32-bit helper is built, but neither has run on a device yet. Step input on the
+  Force (no step buttons; steps are on the pads) is not done.
 - MPC writes `/tmp/steplock-track.xtk` and the helper writes `/tmp/steplock-track.lua` each time a track is read.
 
 ## Roadmap
@@ -107,12 +112,12 @@ code on a rescan if the script has a port. On another model, put a port that mod
    signature from the saved track.
 4. **Drum and keygroup programs:** use MPC's per-note values (tune, filter, envelope, level, pan…) where they fit.
 5. **Packaging:** prebuilt helper on releases, one folder to copy, versioned updates.
-6. **Force** and other MPC models.
+6. **Force and other models:** test, then step input from the Force's pads in step-sequencer mode.
 
 ## Repository layout
 
 - `script/`: the controller script (`stepLock.lua`, `stepLock.ini`).
-- `native/`: the helper library source (`steplock_native.c`) and `build.sh`.
+- `native/`: the helper library source (`steplock_native.c`) and `build.sh` (64-bit and 32-bit ARM).
 - `exports/`: pattern exports used to check what MPC stores.
 
 ## What MPC 3.11 controller scripts can and can't do
