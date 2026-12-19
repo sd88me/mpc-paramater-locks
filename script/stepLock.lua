@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v16"
+local VERSION = "v17"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -221,6 +221,16 @@ local function adoptLocks(r, text, byIndex)
     if not arr then log("no clips found in the saved track") return end
     local ok, clips = pcall(JSON.decode, arr)
     if not ok or type(clips) ~= "table" then log("clip list unreadable: " .. tostring(clips)) return end
+    if r.size == nil then
+        locksByKey[r.key] = {}; locks = locksByKey[r.key]
+        log("no clip in the selected slot on this track: nothing to read")
+        return
+    end
+    if r.size == 0 then
+        locksByKey[r.key] = {}; locks = locksByKey[r.key]
+        log("the selected clip is empty: no locks yet")
+        return
+    end
     local clip, info = chooseClip(clips, r.row, r.size)
     if not clip then log("existing locks not read: " .. info) return end
     local evs = (clip.value.eventList and clip.value.eventList.events) or {}
@@ -370,8 +380,17 @@ local function rebuild(pid)
     end
 end
 
+local noClipWarned = {}
 local function commit(e)
     if e.key ~= curKey then log("track or clip changed before the lock was written; dropped") return end
+    if try(function() return events().GetSize() end) == nil then
+        log("no clip in the selected slot: lock not written")
+        if not noClipWarned[curKey] then
+            noClipWarned[curKey] = true
+            pcall(mpc.ui.ShowTUIFeedback, "Step Lock", "Create or select a clip first")
+        end
+        return
+    end
     local L = locks[e.pid]
     if not L then L = { name = e.name, qi = e.qi, steps = {}, ev = {} } locks[e.pid] = L end
     if L.foreign then log(e.name .. " has recorded automation in this clip; not touching it") return end
