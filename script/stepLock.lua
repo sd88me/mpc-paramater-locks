@@ -229,6 +229,58 @@ local function dumpApi()
     end
 end
 
+-- probe v8: is Lua's io library hidden somewhere (package.loaded, registry, require)?
+local function keysOf(t)
+    local out = {}
+    if type(t) ~= "table" then return type(t) end
+    for k, v in pairs(t) do out[#out + 1] = tostring(k) .. ":" .. type(v) end
+    table.sort(out)
+    return table.concat(out, " ")
+end
+
+local function findIo()
+    local cands = {}
+    cands[#cands + 1] = { "package.loaded.io", try(function() return package.loaded.io end) }
+    cands[#cands + 1] = { "require io", try(function() return require("io") end) }
+    local reg = try(function() return debug.getregistry() end)
+    if type(reg) == "table" then
+        cands[#cands + 1] = { "registry._LOADED.io", type(reg._LOADED) == "table" and reg._LOADED.io or nil }
+    end
+    for _, c in ipairs(cands) do
+        if type(c[2]) == "table" and type(c[2].open) == "function" then return c[2], c[1] end
+    end
+    return nil
+end
+
+local function dumpHidden()
+    logChunks("package", keysOf(try(function() return package end)))
+    logChunks("package.loaded", keysOf(try(function() return package.loaded end)))
+    logChunks("package.preload", keysOf(try(function() return package.preload end)))
+    log("DIAG package.path=" .. tostring(try(function() return package.path end)) ..
+        " cpath=" .. tostring(try(function() return package.cpath end)))
+    local reg = try(function() return debug.getregistry() end)
+    if type(reg) == "table" then
+        local out = {}
+        for k, v in pairs(reg) do if type(k) == "string" then out[#out + 1] = k .. ":" .. type(v) end end
+        table.sort(out)
+        logChunks("registry", table.concat(out, " "))
+        logChunks("registry._LOADED", keysOf(reg._LOADED))
+        logChunks("registry.FILE*", keysOf(reg["FILE*"]))
+    else
+        log("DIAG registry unavailable: " .. tostring(reg))
+    end
+    logChunks("debug", keysOf(try(function() return debug end)))
+    logChunks("string", keysOf(try(function() return string end)))
+    logChunks("JSON", keysOf(try(function() return JSON end)))
+    for _, n in ipairs({ "stepSequencerControl", "ui", "tui", "features", "commandManager", "engine" }) do
+        logChunks("mpc." .. n, keysOf(try(function() return mpc[n] end)))
+    end
+    local okr, e = pcall(require, "io")
+    log("DIAG require io ok=" .. tostring(okr) .. " " .. tostring(e))
+    local io2, where = findIo()
+    log("DIAG io found=" .. tostring(where))
+end
+
 local function hex(s, n)
     local t = {}
     for i = 1, math.min(#s, n) do t[#t + 1] = string.format("%02x", s:byte(i)) end
@@ -237,12 +289,7 @@ end
 
 local function saveTrackTest()
     local fs = mpc.filesystem
-    -- 1. does Read keep whitespace?
-    local okw = try(function() return fs.Write("/tmp/steplock-ws.txt", "a b\tc\nd", "w") end)
-    local okr, rd = pcall(function() return fs.Read("/tmp/steplock-ws.txt") end)
-    log(string.format("DIAG ws write=%s read=%s len=%s value=%q", tostring(okw), tostring(okr),
-        okr and tostring(#rd) or "-", okr and tostring(rd) or tostring(rd)))
-    -- 2. save the current track and read it back
+    -- save the current track and read it back
     local name = try(function() return mpc.tracks.currentTrack.Name.value end)
     if name == nil then name = try(function() return mpc.tracks.currentTrack.Name end) end
     log("DIAG current track name=" .. tostring(name))
@@ -250,16 +297,23 @@ local function saveTrackTest()
     local oks, res = pcall(function() return mpc.project.SaveTrack(name, path) end)
     log("DIAG SaveTrack ok=" .. tostring(oks) .. " result=" .. tostring(res) ..
         " sizeMB=" .. tostring(try(function() return fs.FileSizeMB(path) end)))
-    local okd, data = pcall(function() return fs.Read(path) end)
+    local io2, where = findIo()
+    if not io2 then log("DIAG no io library to read the file with") return end
+    local okd, data = pcall(function()
+        local f = assert(io2.open(path, "rb"))
+        local s = f:read("a")
+        f:close()
+        return s
+    end)
     if okd and type(data) == "string" then
-        log("DIAG Read len=" .. #data .. " head=" .. hex(data, 24))
+        log("DIAG io(" .. where .. ") read len=" .. #data .. " head=" .. hex(data, 24))
     else
-        log("DIAG Read failed " .. tostring(data))
+        log("DIAG io read failed " .. tostring(data))
     end
 end
 
 function P.OnLoad()
-    pcall(dumpApi)
+    pcall(dumpHidden)
     local qs = mpc.controlSurface.qlinks
     nQ = qs.GetNumQLinks()
     for i = 0, nQ - 1 do
@@ -267,7 +321,7 @@ function P.OnLoad()
         pcall(function() qs[idx].ValueString:listen(function() onQLink(idx) end, T) end)
     end
     P.timer.Start(50)
-    log("loaded v7-probe")
+    log("loaded v8-probe")
 end
 
 function P.OnUnload()
