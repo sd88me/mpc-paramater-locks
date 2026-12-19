@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v10"
+local VERSION = "v11"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -63,22 +63,13 @@ local function currentKey()
 end
 
 -- ------------------------------------------------------------ reading the track's Q-Link table
-local function readTrackText(trackName)
+local function ensureHelper()
     if not unpackFn and not nativeErr then
         local f, err = package.loadlib(NATIVE, "steplock_unpack")
         if f then unpackFn = f
         else nativeErr = tostring(err) log("cannot load the helper " .. NATIVE .. ": " .. nativeErr) end
     end
-    if not unpackFn then return nil end
-    ignoreUntil = now() + 600   -- saving makes MPC re-send every Q-Link value
-    local ok, res = pcall(mpc.project.SaveTrack, trackName, TRACK_XTK)
-    if not ok or res == false then log("SaveTrack failed: " .. tostring(res)) return nil end
-    unpackFn()
-    local chunk, err = loadfile(TRACK_LUA)
-    if not chunk then log("helper output unreadable: " .. tostring(err)) return nil end
-    local text, msg = chunk()
-    if not text then log("helper: " .. tostring(msg)) return nil end
-    return text
+    return unpackFn ~= nil
 end
 
 local function parseMap(text)
@@ -91,16 +82,41 @@ local function parseMap(text)
     return map, n, plugin
 end
 
-local function refreshMap()
+-- MPC writes the saved track in the background, so reading is two steps: save, then ask the helper
+-- every READ_RETRY_MS until the file is complete.
+local READ_RETRY_MS, READ_TRIES = 100, 30
+local reading = nil
+
+local function startRefresh()
     local key, trackName = currentKey()
-    local t0 = now()
-    local text = readTrackText(trackName)
     paramMap, mapKey, mapPlugin = {}, key, nil
-    if not text then return end
+    if not ensureHelper() then return end
+    ignoreUntil = now() + 600   -- saving makes MPC re-send every Q-Link value
+    local ok, res = pcall(mpc.project.SaveTrack, trackName, TRACK_XTK)
+    if not ok or res == false then log("SaveTrack failed: " .. tostring(res)) return end
+    reading = { key = key, name = trackName, t0 = now(), tries = 0, at = now() }
+end
+
+local function pollRefresh()
+    local r = reading
+    if since(r.at) < READ_RETRY_MS then return end
+    r.tries = r.tries + 1
+    unpackFn()
+    local chunk, err = loadfile(TRACK_LUA)
+    local text, msg
+    if chunk then text, msg = chunk() else msg = "helper output unreadable: " .. tostring(err) end
+    if not text then
+        if tostring(msg):find("^not ready") and r.tries < READ_TRIES then r.at = now() return end
+        reading = nil
+        log("could not read track '" .. tostring(r.name) .. "': " .. tostring(msg) .. " (" .. r.tries .. " tries)")
+        return
+    end
+    reading = nil
+    if r.key ~= curKey then refreshAt = now() return end   -- the track changed meanwhile: read again
     local map, n, plugin = parseMap(text)
-    paramMap, mapPlugin = map, plugin
-    log(string.format("track '%s' plugin=%s parameters=%d (%d ms, %d KB)", tostring(trackName),
-        tostring(plugin), n, since(t0), #text // 1024))
+    paramMap, mapKey, mapPlugin = map, r.key, plugin
+    log(string.format("track '%s' plugin=%s parameters=%d (%d ms, %d tries, %d KB)", tostring(r.name),
+        tostring(plugin), n, since(r.t0), r.tries, #text // 1024))
 end
 
 -- ------------------------------------------------------------ locks
@@ -278,10 +294,13 @@ function P.HandleTimer()
         lastPoll = now()
         pcall(checkTrack)
     end
-    if refreshAt and nHeld == 0 and since(refreshAt) >= REFRESH_DELAY_MS then
+    if reading then
+        local ok, err = pcall(pollRefresh)
+        if not ok then reading = nil log("reading the track failed: " .. tostring(err)) end
+    elseif refreshAt and nHeld == 0 and since(refreshAt) >= REFRESH_DELAY_MS then
         refreshAt = nil
-        local ok, err = pcall(refreshMap)
-        if not ok then log("reading the track failed: " .. tostring(err)) end
+        local ok, err = pcall(startRefresh)
+        if not ok then log("saving the track failed: " .. tostring(err)) end
     end
     for key, e in pairs(pending) do
         if since(e.t) >= SETTLE_MS then pending[key] = nil startCommit(e) end

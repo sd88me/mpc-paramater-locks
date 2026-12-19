@@ -8,10 +8,14 @@
  * It uses no Lua API at all (it ignores its lua_State argument and returns 0 results), so it does
  * not depend on how MPC built its Lua. Paths are fixed because a function with no Lua API cannot
  * take arguments. Errors are reported through the output file: it then returns nil and a message.
+ * MPC writes the saved track in the background, so a file that is missing or not complete yet is
+ * reported as "not ready" (the script tries again), and a file that was read is deleted so the next
+ * read can never pick up an old copy.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <zlib.h>
 
 #define IN_PATH  "/tmp/steplock-track.xtk"
@@ -60,7 +64,7 @@ int steplock_unpack(lua_State *L)
 {
     (void)L;
     gzFile gz = gzopen(IN_PATH, "rb");
-    if (!gz) { write_result(NULL, 0, 0, "cannot open saved track"); return 0; }
+    if (!gz) { write_result(NULL, 0, 0, "not ready: no saved track"); return 0; }
     size_t cap = 1 << 20, len = 0;
     char *buf = malloc(cap);
     if (!buf) { gzclose(gz); write_result(NULL, 0, 0, "out of memory"); return 0; }
@@ -72,7 +76,7 @@ int steplock_unpack(lua_State *L)
             cap *= 2;
         }
         int r = gzread(gz, buf + len, (unsigned)(cap - len));
-        if (r < 0) { free(buf); gzclose(gz); write_result(NULL, 0, 0, "gzip read error"); return 0; }
+        if (r < 0) { free(buf); gzclose(gz); write_result(NULL, 0, 0, "not ready: gzip incomplete"); return 0; }
         if (r == 0) break;
         len += (size_t)r;
     }
@@ -86,12 +90,16 @@ int steplock_unpack(lua_State *L)
     }
     if (start >= len || buf[start] != '{') {
         free(buf);
-        write_result(NULL, 0, 0, "not an MPC track file");
+        write_result(NULL, 0, 0, "not ready: no JSON yet");
         return 0;
     }
+    size_t end = len;
+    while (end > start && (buf[end - 1] == '\n' || buf[end - 1] == '\r' || buf[end - 1] == ' ')) end--;
+    if (buf[end - 1] != '}') { free(buf); write_result(NULL, 0, 0, "not ready: JSON incomplete"); return 0; }
     int level = bracket_level(buf + start, len - start);
     if (level < 0) { free(buf); write_result(NULL, 0, 0, "no safe bracket level"); return 0; }
     write_result(buf + start, len - start, level, NULL);
     free(buf);
+    unlink(IN_PATH);
     return 0;
 }
