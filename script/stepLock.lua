@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v13"
+local VERSION = "v14"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -178,6 +178,32 @@ end
 local READ_RETRY_MS, READ_TRIES = 100, 30
 local REREAD_MS = 3000       -- on a step press, read the clip again if the last read is older than this
 local reading = nil
+-- Saving a track flashes a box on screen. If it is a pop-up, close it: watch for a pop-up that was not
+-- there before the save, for POPUP_WATCH_MS.
+local POPUP_WATCH_MS = 2000
+local popupWatch = nil
+local function popupButtons()
+    local ok, b = pcall(mpc.ui.popups.GetButtons)
+    if not ok then return "error: " .. tostring(b) end
+    if type(b) ~= "table" then return tostring(b) end
+    local out = {}
+    for _, v in pairs(b) do out[#out + 1] = tostring(v) end
+    return table.concat(out, ",")
+end
+local function watchPopup()
+    local w = popupWatch
+    local b = popupButtons()
+    w.polls = w.polls + 1
+    if b ~= w.pre and b ~= "" then
+        local ok, err = pcall(mpc.ui.popups.CloseCurrentPopup)
+        log(string.format("DIAG pop-up after save at %d ms (poll %d): buttons=[%s] closed=%s %s",
+            since(w.t0), w.polls, b, tostring(ok), ok and "" or tostring(err)))
+        popupWatch = nil
+    elseif since(w.t0) >= POPUP_WATCH_MS then
+        log("DIAG no pop-up seen after save (buttons before=[" .. w.pre .. "], " .. w.polls .. " polls)")
+        popupWatch = nil
+    end
+end
 local lastRead = 0
 local knownSize = nil   -- event count of the clip when the lock list last matched it (nil = not in step)
 local function noteSize() if knownSize ~= nil then knownSize = try(function() return events().GetSize() end) end end
@@ -189,7 +215,10 @@ local function startRefresh()
     -- saving makes MPC re-send every Q-Link value; onQLink drops values that did not change
     local size = try(function() return events().GetSize() end)
     local row = try(mpc.clipMatrix.GetSelectedClipRow)
+    local pre = popupButtons()
     local ok, res = pcall(mpc.project.SaveTrack, trackName, TRACK_XTK)
+    popupWatch = { t0 = now(), pre = pre, polls = 0 }
+    watchPopup()
     if not ok or res == false then log("SaveTrack failed: " .. tostring(res)) return end
     reading = { key = key, name = trackName, t0 = now(), tries = 0, at = now(), size = size, row = row }
 end
@@ -489,6 +518,7 @@ function P.HandleTimer()
         lastPoll = now()
         pcall(checkTrack)
     end
+    if popupWatch then pcall(watchPopup) end
     if reading then
         local ok, err = pcall(pollRefresh)
         if not ok then reading = nil log("reading the track failed: " .. tostring(err)) end
