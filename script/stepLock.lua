@@ -30,6 +30,7 @@ local pending = {}            -- "step:pid" -> edit waiting for the knob to sett
 local locks = {}              -- pid -> { name, qi, steps = {[step] = {value, base}}, enc = {} }
 local ignoreUntil = 0
 local clearSince = nil
+local diagSince = nil   -- probe v7: 13+14 held; -1 = already ran for this hold
 local warned = {}
 
 local function log(msg) print("STEPLOCK " .. msg) end
@@ -100,6 +101,7 @@ local function rebuild(pid)
                 return events().CreateProgramAutomationEvent(ID_BASE + pid, L.name, t, v)
             end)
             if ok and enc and enc ~= "" then L.ev[t] = { enc = enc, value = v }
+                log(string.format("DIAG enc t=%d %q", t, tostring(enc):sub(1, 200)))
             else log("Create failed t=" .. t .. " " .. tostring(enc)) end
         end
     end
@@ -159,7 +161,105 @@ local function onQLink(idx)
     end
 end
 
+-- ---------------------------------------------------------------- DIAG (probe v7) ------------------
+-- On load: print what the Lua API really offers (globals and members of the objects we use).
+-- Hold steps 13+14 for 2 s: save the current track to /tmp, read it back, and report what Read returns.
+local function logChunks(head, s)
+    local n = 1
+    while #s > 0 do
+        log("DIAG " .. head .. " #" .. n .. " " .. s:sub(1, 380))
+        s, n = s:sub(381), n + 1
+    end
+end
+
+local function members(o)
+    local out = {}
+    local okmt, mt = pcall(getmetatable, o)
+    if okmt and type(mt) == "table" then
+        for k, v in pairs(mt) do out[#out + 1] = tostring(k) .. ":" .. type(v) end
+        if type(mt.__index) == "table" then
+            for k, v in pairs(mt.__index) do out[#out + 1] = "." .. tostring(k) .. ":" .. type(v) end
+        end
+    elseif okmt and mt ~= nil then
+        out[#out + 1] = "mt=" .. type(mt)
+    end
+    if type(o) == "table" then for k, v in pairs(o) do out[#out + 1] = "=" .. tostring(k) .. ":" .. type(v) end end
+    table.sort(out)
+    return type(o) .. " " .. table.concat(out, " ")
+end
+
+local function try(f) local ok, v = pcall(f) if ok then return v end return nil end
+
+local function dumpApi()
+    local g = {}
+    for k, v in pairs(_G) do g[#g + 1] = tostring(k) .. ":" .. type(v) end
+    table.sort(g)
+    logChunks("_G", table.concat(g, " "))
+    local objs = {
+        { "mpc", function() return mpc end },
+        { "filesystem", function() return mpc.filesystem end },
+        { "project", function() return mpc.project end },
+        { "selectedClip", function() return mpc.clipMatrix.selectedClip end },
+        { "events", function() return mpc.clipMatrix.selectedClip.events end },
+        { "qlinks", function() return mpc.controlSurface.qlinks end },
+        { "qlink0", function() return mpc.controlSurface.qlinks[0] end },
+        { "stepSequencer", function() return mpc.controlSurface.stepSequencer end },
+        { "currentTrack", function() return mpc.tracks.currentTrack end },
+        { "sequencer", function() return mpc.sequencer end },
+    }
+    for _, o in ipairs(objs) do
+        local v = try(o[2])
+        logChunks(o[1], v == nil and "nil" or members(v))
+    end
+    -- names that are not in the docs but would help; userdata lookups of missing keys may raise
+    local probes = {
+        { "events", { "GetEvent", "GetEventAt", "GetEvents", "GetEncodedEvent", "GetEventAtIndex", "Get", "At" } },
+        { "qlink0", { "TargetIndex", "ParameterIndex", "TargetId", "AutomationIndex", "Target", "ParamIndex" } },
+        { "stepSequencer", { "Page", "CurrentPage", "GetPage", "Bar", "GetBar", "CurrentBar" } },
+        { "filesystem", { "ReadBinary", "ReadText", "ReadRaw", "List", "Exists", "ReadLines" } },
+    }
+    for _, p in ipairs(probes) do
+        local o = try(objs[({ events = 5, qlink0 = 7, stepSequencer = 8, filesystem = 2 })[p[1]]][2])
+        local out = {}
+        for _, name in ipairs(p[2]) do
+            local ok, v = pcall(function() return o[name] end)
+            out[#out + 1] = name .. "=" .. (ok and type(v) or "err")
+        end
+        log("DIAG has " .. p[1] .. ": " .. table.concat(out, " "))
+    end
+end
+
+local function hex(s, n)
+    local t = {}
+    for i = 1, math.min(#s, n) do t[#t + 1] = string.format("%02x", s:byte(i)) end
+    return table.concat(t, " ")
+end
+
+local function saveTrackTest()
+    local fs = mpc.filesystem
+    -- 1. does Read keep whitespace?
+    local okw = try(function() return fs.Write("/tmp/steplock-ws.txt", "a b\tc\nd", "w") end)
+    local okr, rd = pcall(function() return fs.Read("/tmp/steplock-ws.txt") end)
+    log(string.format("DIAG ws write=%s read=%s len=%s value=%q", tostring(okw), tostring(okr),
+        okr and tostring(#rd) or "-", okr and tostring(rd) or tostring(rd)))
+    -- 2. save the current track and read it back
+    local name = try(function() return mpc.tracks.currentTrack.Name.value end)
+    if name == nil then name = try(function() return mpc.tracks.currentTrack.Name end) end
+    log("DIAG current track name=" .. tostring(name))
+    local path = "/tmp/steplock-probe.xtk"
+    local oks, res = pcall(function() return mpc.project.SaveTrack(name, path) end)
+    log("DIAG SaveTrack ok=" .. tostring(oks) .. " result=" .. tostring(res) ..
+        " sizeMB=" .. tostring(try(function() return fs.FileSizeMB(path) end)))
+    local okd, data = pcall(function() return fs.Read(path) end)
+    if okd and type(data) == "string" then
+        log("DIAG Read len=" .. #data .. " head=" .. hex(data, 24))
+    else
+        log("DIAG Read failed " .. tostring(data))
+    end
+end
+
 function P.OnLoad()
+    pcall(dumpApi)
     local qs = mpc.controlSurface.qlinks
     nQ = qs.GetNumQLinks()
     for i = 0, nQ - 1 do
@@ -167,7 +267,7 @@ function P.OnLoad()
         pcall(function() qs[idx].ValueString:listen(function() onQLink(idx) end, T) end)
     end
     P.timer.Start(50)
-    log("loaded")
+    log("loaded v7-probe")
 end
 
 function P.OnUnload()
@@ -196,6 +296,12 @@ function P.HandleTimer()
     for i = #writes, 1, -1 do
         local w = writes[i]
         if since(w.at) >= WRITE_DELAY_MS then table.remove(writes, i) commit(nil, w.e) end
+    end
+    if held[13] and held[14] then
+        diagSince = diagSince or now()
+        if diagSince ~= -1 and since(diagSince) >= CLEAR_MS then diagSince = -1 pcall(saveTrackTest) end
+    else
+        diagSince = nil
     end
     if held[15] and held[16] then
         clearSince = clearSince or now()
