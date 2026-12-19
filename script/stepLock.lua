@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v15"
+local VERSION = "v16"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -25,7 +25,8 @@ local EPS = 0.002                 -- how close counts as 'the same value'
 local SNAP = 0.02                 -- a lock turned back to within this of the unlocked value is removed
 local WRITE_DELAY_MS = 150   -- wait after restoring the live value, before writing events
 local TRACK_POLL_MS = 500    -- how often to check whether the selected track or clip changed
-local REFRESH_DELAY_MS = 300 -- wait this long after a change before reading the track
+local REFRESH_DELAY_MS = 2000 -- wait this long after a track change before saving it (a plugin that was just
+                             -- created may still be starting: saving asks it for its state)
 local ID_BASE = 4096         -- plugin parameter automation id = 4096 + automation index
 
 local SRC = (debug and debug.getinfo and debug.getinfo(1, "S").source) or ""
@@ -178,52 +179,15 @@ end
 local READ_RETRY_MS, READ_TRIES = 100, 30
 local REREAD_MS = 3000       -- on a step press, read the clip again if the last read is older than this
 local reading = nil
--- Saving a track flashes a box on screen. If it is a pop-up, close it: watch for a pop-up that was not
--- there before the save, for POPUP_WATCH_MS.
-local POPUP_WATCH_MS = 2000
-local popupWatch = nil
-local function popupName()
-    local ok, v = pcall(function() return mpc.engineMode.CurrentPopup.value end)
-    if ok and v ~= nil then return tostring(v) end
-    ok, v = pcall(function() return mpc.engineMode.CurrentPopup end)
-    return ok and tostring(v) or "?"
-end
-local function onPopupChange()
-    local w = popupWatch
-    if not w then return end
-    local name = popupName()
-    if name == w.last then return end
-    w.last = name
-    if name ~= "No Popup" and name ~= w.pre and not w.closed then
-        w.closed = true
-        local ok, err = pcall(mpc.ui.popups.CloseCurrentPopup)
-        log(string.format("DIAG pop-up '%s' opened %d ms after the save; close ok=%s %s, now '%s'",
-            name, since(w.t0), tostring(ok), ok and "" or tostring(err), popupName()))
-    else
-        log(string.format("DIAG pop-up now '%s' at %d ms", name, since(w.t0)))
-    end
-end
-local function watchPopup()          -- timer fallback, and the end of the watch window
-    onPopupChange()
-    if popupWatch and since(popupWatch.t0) >= POPUP_WATCH_MS then
-        if not popupWatch.closed then log("DIAG no pop-up seen after the save (before: '" .. popupWatch.pre .. "')") end
-        popupWatch = nil
-    end
-end
+-- Saving a track flashes MPC's "Progress" pop-up (~0.7 s). It cannot be closed (MPC reopens it), so save rarely.
 local lastRead = 0
 local knownSize = nil   -- event count of the clip when the lock list last matched it (nil = not in step)
 local function noteSize() if knownSize ~= nil then knownSize = try(function() return events().GetSize() end) end end
 
 -- Per track/clip memory, so switching back to a track does not save it again (saving flashes a box).
--- An entry is trusted only if the plugin still looks the same: same first preset names and the Q-Links'
--- names are (nearly) all in its table. Kept while the script runs.
+-- An entry is trusted only if every Q-Link name (at least 4) is in its table and the clip's event count is
+-- unchanged. Kept while the script runs.
 local mapCache = {}   -- key -> { map, byIndex, plugin, print, size }
-local function pluginPrint()
-    local tr = mpc.tracks.currentTrack
-    local p = {}
-    for i = 0, 2 do p[#p + 1] = tostring(try(tr.GetPluginPresetNamePreview, i)) end
-    return table.concat(p, "/")
-end
 local function namesFit(map)
     local qs = mpc.controlSurface.qlinks
     local n, found = 0, 0
@@ -234,7 +198,7 @@ local function namesFit(map)
             if map[name] then found = found + 1 end
         end
     end
-    return n > 0 and found >= n - 2 and found >= math.min(n, 4), found .. "/" .. n
+    return n >= 4 and found == n, found .. "/" .. n
 end
 
 local function startRefresh()
@@ -244,13 +208,10 @@ local function startRefresh()
     -- saving makes MPC re-send every Q-Link value; onQLink drops values that did not change
     local size = try(function() return events().GetSize() end)
     local row = try(mpc.clipMatrix.GetSelectedClipRow)
-    local pre = popupName()
-    popupWatch = { t0 = now(), pre = pre, last = pre }
+    log("saving track '" .. tostring(trackName) .. "'")
     local ok, res = pcall(mpc.project.SaveTrack, trackName, TRACK_XTK)
-    onPopupChange()
     if not ok or res == false then log("SaveTrack failed: " .. tostring(res)) return end
-    reading = { key = key, name = trackName, t0 = now(), tries = 0, at = now(), size = size, row = row,
-                print = try(pluginPrint) }
+    reading = { key = key, name = trackName, t0 = now(), tries = 0, at = now(), size = size, row = row }
 end
 
 -- Replace this clip's lock list with what the clip holds, keeping the handles of events we made.
@@ -300,7 +261,7 @@ local function pollRefresh()
     if r.key ~= curKey then refreshAt = now() return end   -- the track changed meanwhile: read again
     local map, n, plugin, byIndex = parseMap(text)
     paramMap, mapKey, mapPlugin = map, r.key, plugin
-    mapCache[r.key] = { map = map, byIndex = byIndex, plugin = plugin, print = r.print }
+    mapCache[r.key] = { map = map, byIndex = byIndex, plugin = plugin }
     lastRead = now()
     log(string.format("track '%s' plugin=%s parameters=%d (%d ms, %d tries, %d KB)", tostring(r.name),
         tostring(plugin), n, since(r.t0), r.tries, #text // 1024))
@@ -497,7 +458,7 @@ local function checkTrack()
         locksByKey[key] = locksByKey[key] or {}
         locks, pending = locksByKey[key], {}
         local c = mapCache[key]
-        if c and c.size ~= nil and c.print == try(pluginPrint) then
+        if c and c.size ~= nil then
             local fit, how = namesFit(c.map)
             local size = try(function() return events().GetSize() end)
             if fit and size == c.size then
@@ -518,24 +479,14 @@ function P.OnLoad()
         local idx = i
         pcall(function() qs[idx].ValueString:listen(function() onQLink(idx) end, T) end)
     end
-    pcall(function() mpc.engineMode.CurrentPopup:listen(function() pcall(onPopupChange) end, T) end)
     P.timer.Start(50)
     log("loaded " .. VERSION .. " helper=" .. NATIVE)
-    -- probe: can a script tell that Erase or Shift is held? (the docs list no such function)
-    for _, b in ipairs({ "erase", "shift" }) do
-        local o = try(function() return mpc.controlSurface[b] end)
-        local out = {}
-        if type(o) == "table" then for k, v in pairs(o) do out[#out + 1] = tostring(k) .. ":" .. type(v) end end
-        table.sort(out)
-        log("DIAG button " .. b .. ": " .. (o == nil and "nil" or table.concat(out, " ")))
-    end
 end
 
 function P.OnUnload()
     pcall(function() P.timer.Stop() end)
     local qs = mpc.controlSurface.qlinks
     for i = 0, nQ - 1 do pcall(function() qs[i].ValueString:stopListening(T) end) end
-    pcall(function() mpc.engineMode.CurrentPopup:stopListening(T) end)
     log("unloaded (locks already written stay in the clip)")
 end
 
@@ -563,7 +514,6 @@ function P.HandleTimer()
         lastPoll = now()
         pcall(checkTrack)
     end
-    if popupWatch then pcall(watchPopup) end
     if reading then
         local ok, err = pcall(pollRefresh)
         if not ok then reading = nil log("reading the track failed: " .. tostring(err)) end
