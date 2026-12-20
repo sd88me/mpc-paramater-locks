@@ -11,7 +11,7 @@
 -- Limits: bar 1 only; 4/4 with 16 steps of 240 pulses; plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v18"
+local VERSION = "v19"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -23,6 +23,10 @@ local CLEAR_MS     = 2000
 local LOCK_WHILE_PLAYING = true   -- playback moves the knobs too; changes equal to a value we wrote are taken as playback
 local EPS = 0.002                 -- how close counts as 'the same value'
 local SNAP = 0.02                 -- a lock turned back to within this of the unlocked value is removed
+-- true: like Elektron parameter locks, a lock holds until the next step with a note (or the next lock), so a long
+-- note keeps its locked sound and a lock on a step without a note changes whatever is still sounding.
+-- false: a lock lasts exactly one step. Without the clip's notes (clip not read) it is one step either way.
+local HOLD_UNTIL_NEXT_NOTE = true
 local WRITE_DELAY_MS = 150   -- wait after restoring the live value, before writing events
 local TRACK_POLL_MS = 500    -- how often to check whether the selected track or clip changed
 local REFRESH_DELAY_MS = 2000 -- wait this long after a track change before saving it (a plugin that was just
@@ -145,7 +149,44 @@ end
 -- Turn the clip's program-automation events into locks. A parameter is taken over only if all its events
 -- sit on step starts inside bar 1 (plus the restore at the start of bar 2); anything else is automation
 -- someone recorded, and the parameter is left alone ("foreign").
-local function buildLocks(evs, byIndex)
+-- Steps (1-based, counted through the whole clip) that start a note; a note a little off the grid counts for the
+-- nearest step.
+local function noteSteps(evs)
+    local set, n = {}, 0
+    for _, e in ipairs(evs) do
+        if e.type == 3 and type(e.time) == "number" then
+            local st = (e.time + PULSES // 2) // PULSES + 1
+            if not set[st] then set[st] = true n = n + 1 end
+        end
+    end
+    return set, n
+end
+
+-- time -> value the clip should hold for one parameter's locks.
+-- notes: set of steps with a note, or nil (unknown); lastStep: the clip's last step.
+local function computeWant(L, notes, lastStep, hold)
+    local steps = {}
+    for st in pairs(L.steps) do steps[#steps + 1] = st end
+    table.sort(steps)
+    local want = {}
+    if steps[1] and BAR_OFFSET + (steps[1] - 1) * PULSES > 0 then want[0] = L.steps[steps[1]].base end
+    for _, st in ipairs(steps) do
+        local t0 = BAR_OFFSET + (st - 1) * PULSES
+        want[t0] = L.steps[st].value
+        local b = st + 1                               -- where the normal value comes back
+        if hold and notes then
+            b = nil
+            for c = st + 1, lastStep do
+                if L.steps[c] or notes[c] then b = c break end
+            end
+        end
+        -- no later note: the value at time 0 brings it back when the clip loops
+        if b and b <= lastStep and not L.steps[b] then want[BAR_OFFSET + (b - 1) * PULSES] = L.steps[st].base end
+    end
+    return want
+end
+
+local function buildLocks(evs, byIndex, clipEnd)
     local per = {}
     for _, e in ipairs(evs) do
         local a = e.type == 2 and e.automation
@@ -156,7 +197,7 @@ local function buildLocks(evs, byIndex)
         end
     end
     local out, nLocks, nForeign = {}, 0, 0
-    local last = BAR_OFFSET + 16 * PULSES
+    local last = math.max(BAR_OFFSET + 16 * PULSES, clipEnd or 0)
     for pid, list in pairs(per) do
         table.sort(list, function(x, y) return x.t < y.t end)
         local name = byIndex[pid] or ("parameter " .. pid)
@@ -195,6 +236,8 @@ local REREAD_MS = 3000       -- on a step press, read the clip again if the last
 local reading = nil
 -- Saving a track flashes MPC's "Progress" pop-up (~0.7 s). It cannot be closed (MPC reopens it), so save rarely.
 local lastRead = 0
+local clipInfo = {}   -- track/clip key -> { notes = set of note steps, lastStep = last step of the clip }
+local rebuild         -- defined with the lock code below; the clip reader calls it
 local knownSize = nil   -- event count of the clip when the lock list last matched it (nil = not in step)
 local function noteSize() if knownSize ~= nil then knownSize = try(function() return events().GetSize() end) end end
 
@@ -248,12 +291,17 @@ local function adoptLocks(r, text, byIndex)
     local clip, info = chooseClip(clips, r.row, r.size)
     if not clip then log("existing locks not read: " .. info) return end
     local evs = (clip.value.eventList and clip.value.eventList.events) or {}
-    local new, nLocks, nForeign = buildLocks(evs, byIndex)
+    local clipEnd = tonumber(clip.value.endPulses) or (BAR_OFFSET + 16 * PULSES)
+    local notes, nNotes = noteSteps(evs)
+    local prevInfo = clipInfo[r.key]
+    clipInfo[r.key] = { notes = notes, lastStep = math.max(16, clipEnd // PULSES) }
+    local new, nLocks, nForeign = buildLocks(evs, byIndex, clipEnd)
     local old = locks
     for pid, L in pairs(new) do
         local o = old[pid]
         if o and not L.foreign then
             L.qi = o.qi
+            L.mine = o.mine
             for t, e in pairs(L.ev) do
                 local oe = o.ev[t]
                 if oe and oe.enc and math.abs(oe.value - e.value) < 1e-6 then e.enc = oe.enc end
@@ -263,8 +311,16 @@ local function adoptLocks(r, text, byIndex)
     locksByKey[r.key] = new
     locks = new
     knownSize = r.size
-    log(string.format("clip read: %d locks, %d parameters with recorded automation left alone (%s, %d ms)",
-        nLocks, nForeign, info, since(t0)))
+    log(string.format("clip read: %d locks, %d notes, %d parameters with recorded automation left alone (%s, %d ms)",
+        nLocks, nNotes, nForeign, info, since(t0)))
+    -- notes changed since the last read: move the restore points of the locks this script made
+    if HOLD_UNTIL_NEXT_NOTE and prevInfo then
+        local moved = 0
+        for pid, L in pairs(new) do
+            if L.mine and not L.foreign and next(L.steps) then rebuild(pid) moved = moved + 1 end
+        end
+        if moved > 0 then noteSize() log("restore points updated for " .. moved .. " parameters") end
+    end
 end
 
 local function pollRefresh()
@@ -348,18 +404,11 @@ end
 -- Bring the clip's events for one parameter in line with its locks, touching only what changed:
 -- MPC treats two events with the same parameter and time as one, so rewriting everything deletes the
 -- events that were just recreated.
-local function rebuild(pid)
+function rebuild(pid)   -- assigns the local declared above
     local L = locks[pid]
-    local steps = {}
-    for s in pairs(L.steps) do steps[#steps + 1] = s end
-    table.sort(steps)
-    local want = {}   -- time -> value (no steps left: nothing wanted, every event goes)
-    if steps[1] and BAR_OFFSET + (steps[1] - 1) * PULSES > 0 then want[0] = L.steps[steps[1]].base end
-    for _, s in ipairs(steps) do
-        local t0 = BAR_OFFSET + (s - 1) * PULSES
-        want[t0] = L.steps[s].value
-        if not L.steps[s + 1] then want[t0 + PULSES] = L.steps[s].base end
-    end
+    local info = clipInfo[curKey or ""] or {}
+    -- time -> value (no steps left: nothing wanted, every event goes)
+    local want = computeWant(L, info.notes, info.lastStep or 16, HOLD_UNTIL_NEXT_NOTE)
     for t, e in pairs(L.ev) do                       -- 1. drop times no longer wanted
         if want[t] == nil then
             local enc = handleFor(pid, L, t, e)
@@ -418,6 +467,7 @@ local function commit(e)
         return
     end
     L.steps[e.step] = { value = e.value, base = base }
+    L.mine = true
     rebuild(e.pid)
     noteSize()
     log("locked " .. e.name .. " (id " .. (ID_BASE + e.pid) .. ") step " .. e.step .. " = " ..

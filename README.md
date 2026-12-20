@@ -18,7 +18,13 @@ made by hand.
 2. Hold a step button (1–16).
 3. Turn any Q-Link that controls a plugin parameter.
 4. Keep holding the step for about half a second after you stop turning. The lock is written then.
-5. Let go. Play the clip: the parameter jumps to the locked value on that step and back on the next.
+5. Let go. Play the clip: the parameter jumps to the locked value on that step.
+
+**How long a lock lasts** works like Elektron parameter locks: the locked value holds until the next step that has
+a note (or another lock), not just for one 16th. A long note keeps its locked sound to the end, and a lock on a
+step without a note changes whatever is still sounding, until the next note. After the last note of the clip it
+holds until the clip loops. To make every lock last exactly one step instead, set `HOLD_UNTIL_NEXT_NOTE = false`
+at the top of `stepLock.lua`. If you add or remove notes later, the script moves the end of its locks to match.
 
 More:
 
@@ -70,7 +76,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
   doesn't depend on how MPC builds its Lua.
 - **Writing the lock.** A lock is MPC's own pattern of program-automation events:
   - the locked value at the start of the step;
-  - the previous value at the start of the next step;
+  - the previous value at the start of the next step with a note (or the next step, in one-step mode);
   - the previous value at time 0, so the clip starts from the right sound.
 
   The automation id is 4096 plus the parameter's automation number.
