@@ -26,6 +26,10 @@ step without a note changes whatever is still sounding, until the next note. Aft
 holds until the clip loops. To make every lock last exactly one step instead, set `HOLD_UNTIL_NEXT_NOTE = false`
 at the top of `stepLock.lua`. If you add or remove notes later, the script moves the end of its locks to match.
 
+The script learns the clip's notes when it reads the clip: when you select the track, and when you press a step
+after the clip's events changed. So after entering notes, press and release one step (without turning a knob)
+before the first lock; until the notes are known, a lock lasts one step.
+
 More:
 
 - **Several steps at once:** hold more than one step while you turn, and each held step gets the lock.
@@ -105,6 +109,9 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 - **The save box** appears the first time each track is read after the script loads.
 - **Depends on `package.loadlib`.** If a future MPC OS update stops scripts from loading native libraries,
   the parameter lookup stops working.
+- **Device testing so far (MPC Live III):** locking on two plugins, any-plugin parameter lookup, reading
+  the track. Not yet tested on a device: hold-until-next-note, changing a lock after a reload, removing one
+  lock, moving notes, the save box only on first visits, clearing.
 - **Tested on the MPC Live III only.** The script picks the Force's panel API (`mpc.force`) when there is no
   `mpc.controlSurface`, and a 32-bit helper is built, but neither has run on a device yet. Step input on the
   Force (no step buttons; steps are on the pads) is not done.
