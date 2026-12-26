@@ -8,9 +8,10 @@ Step Lock is an MPC controller script (Lua) plus a small native helper library. 
 automation events into the clip, so the locks play back, save, load and export like automation you
 made by hand.
 
-> **Status: experimental.** Meant for MPC OS 3.11 standalone hardware in general (MPC Live, One, Key,
-> X and the Force). So far it has only been tested on an MPC Live III, where it works for plugin tracks.
-> On other models it may need small changes: please report what you find. Expect rough edges, and keep backups of projects you care about.
+> **Status: first release, MPC Live III.** Tested on an MPC Live III with MPC OS 3.11, on plugin tracks.
+> The script and helper are built to work on other MPC OS 3.11 standalone models (MPC Live, One, Key, X and
+> the Force), but none of those has been tried yet: please report what you find. Keep backups of projects
+> you care about.
 
 ## How to use it
 
@@ -36,7 +37,7 @@ More:
 - **Several parameters on one step:** turn more than one Q-Link while holding the step.
 - **Change a lock:** hold the step again and turn the same Q-Link.
 - **Remove one lock** (sequencer stopped): hold the step and turn the Q-Link back to the unlocked value
-  (within 2%). *Not yet tested on the device.*
+  (within 2%). The knob must move a little, so nudge it one click past the normal value.
 - **Clear the locks on this track and clip:** hold steps 15 and 16 together for 2 seconds.
 - **While playing:** locking works while the sequencer runs. Knob movement caused by playback of
   existing locks is recognised and ignored.
@@ -93,7 +94,15 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 - Parameter locks from any screen, with the step buttons and Q-Links.
 - Any plugin: the parameter table is read from the track, not from a built-in list.
 - Several steps and several parameters per lock gesture.
+- A lock holds until the next step that has a note or a lock, like the Elektron lock (one step only is a setting).
 - Locking while the sequencer plays.
+- Locks you made earlier are read back from the clip, so you can change or remove them after reloading
+  the project or the script. Turn a locked knob back to its normal value to remove that one lock;
+  hold steps 15 and 16 for 2 seconds to remove every lock Step Lock made on the clip.
+- Switching back to a track you have already used doesn't save it again, so the save box shows only on the
+  first visit to each track.
+- A burst of Q-Link changes at once (MPC re-sending its values after a plugin swap or a save) is ignored,
+  so it can't write locks you never made.
 - Locks are ordinary MPC automation: they save with the project and show in MPC's own editors.
 
 ## Limitations
@@ -109,9 +118,14 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 - **The save box** appears the first time each track is read after the script loads.
 - **Depends on `package.loadlib`.** If a future MPC OS update stops scripts from loading native libraries,
   the parameter lookup stops working.
-- **Device testing so far (MPC Live III):** locking on two plugins, any-plugin parameter lookup, reading
-  the track. Not yet tested on a device: hold-until-next-note, changing a lock after a reload, removing one
-  lock, moving notes, the save box only on first visits, clearing.
+- **Device testing so far (MPC Live III, MPC OS 3.11):** locks on three plugins, any-plugin parameter lookup,
+  hold until the next note, a lock on a step without a note, changing a lock after reloading the script,
+  removing one lock, adding a note and the lock's end following it, track memory (no second save), and
+  clearing. The sound of the restore point at playback has not been checked by ear since the last changes.
+- **Adding a plugin track can freeze MPC (seen on the Live III with a JV-880).** In the three freezes
+  examined, MPC's own main thread was waiting on a lock while the new track was created, and Step Lock was idle
+  (no save in flight). Whether Step Lock's track check plays a part is not proven; it did not freeze in
+  two runs of ten quick additions, with the script on and off.
 - **Tested on the MPC Live III only.** The script picks the Force's panel API (`mpc.force`) when there is no
   `mpc.controlSurface`, and a 32-bit helper is built, but neither has run on a device yet. Step input on the
   Force (no step buttons; steps are on the pads) is not done.
@@ -120,7 +134,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 ## Roadmap
 
 1. **Erase + step to remove a lock.** Scripts can't see the Erase button, so this needs another route.
-2. **Test the existing-lock take-over and single-lock removal on more projects.**
+2. **Test the lock take-over and single-lock removal on more projects and plugins.**
 3. **Bars and pages:** lock on the step-sequencer page you're looking at, using the clip length and time
    signature from the saved track.
 4. **Drum and keygroup programs:** use MPC's per-note values (tune, filter, envelope, level, pan…) where they fit.
