@@ -122,10 +122,6 @@ Scripts** off and on also restarts the script, which is handy while trying versi
   hold until the next note, a lock on a step without a note, changing a lock after reloading the script,
   removing one lock, adding a note and the lock's end following it, track memory (no second save), and
   clearing. The sound of the restore point at playback has not been checked by ear since the last changes.
-- **Adding a plugin track can freeze MPC (seen on the Live III with a JV-880).** In the three freezes
-  examined, MPC's own main thread was waiting on a lock while the new track was created, and Step Lock was idle
-  (no save in flight). Whether Step Lock's track check plays a part is not proven; it did not freeze in
-  two runs of ten quick additions, with the script on and off.
 - **Tested on the MPC Live III only.** The script picks the Force's panel API (`mpc.force`) when there is no
   `mpc.controlSurface`, and a 32-bit helper is built, but neither has run on a device yet. Step input on the
   Force (no step buttons; steps are on the pads) is not done.
