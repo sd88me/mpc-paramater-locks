@@ -160,3 +160,7 @@ Found while building this (MPC Live III, MPC OS 3.11), in case it helps other sc
   The step buttons are the exception: `stepSequencer.IsPressed(n)`.
 - Globals are shared between scripts, and a library loaded with `loadlib` stays loaded by path: give an
   updated library a new file name.
+
+## Licence
+
+MIT, see `LICENSE`.
