@@ -29,6 +29,8 @@ local SNAP = 0.02                 -- a lock turned back to within this of the un
 local HOLD_UNTIL_NEXT_NOTE = true
 local WRITE_DELAY_MS = 150   -- wait after restoring the live value, before writing events
 local TRACK_POLL_MS = 500    -- how often to check whether the selected track or clip changed
+local TEST_HOOK = false        -- developer switch: MIDI channel 16 notes 0-15 = hold step 1-16, CC 0-15 = set Q-Link 1-16
+local BURST_MAX = 3          -- more Q-Link changes than this at once are not a person turning knobs
 local REFRESH_DELAY_MS = 2000 -- wait this long after a track change before saving it (a plugin that was just
                              -- created may still be starting: saving asks it for its state)
 local ID_BASE = 4096         -- plugin parameter automation id = 4096 + automation index
@@ -56,6 +58,8 @@ local paramMap = {}           -- Q-Link target name -> automation index, for the
 local mapKey, mapPlugin = nil, nil
 local curKey = nil
 local lastPoll, refreshAt = 0, nil
+local vheld = {}   -- test hook: steps held through MIDI
+local testQ = {}   -- test hook: Q-Links set through MIDI, handled once MPC has applied the value
 
 local function log(msg) print("STEPLOCK " .. msg) end
 local function now() return P.timer.Now() end
@@ -255,7 +259,10 @@ local function namesFit(map)
             if map[name] then found = found + 1 end
         end
     end
-    return n >= 4 and found == n, found .. "/" .. n
+    -- a page can hold a few names that are not plugin parameters (PLAYHEAD ...): allow up to 2 of those
+    -- none of the names is a parameter of this plugin: the Q-Links show another page (Mixer ...), so the names say
+    -- nothing; the track key and the clip size decide. A swapped plugin is caught by the first unknown name.
+    return (found >= 4 and n - found <= 2) or found == 0, found .. "/" .. n
 end
 
 local function startRefresh()
@@ -536,6 +543,7 @@ local function checkTrack()
     local key = currentKey()
     if key ~= curKey then
         if curKey and mapCache[curKey] then mapCache[curKey].size = knownSize end
+        log("track changed to " .. tostring(key) .. " (saving in " .. REFRESH_DELAY_MS .. " ms unless known)")
         curKey = key
         knownSize = nil
         locksByKey[key] = locksByKey[key] or {}
@@ -544,6 +552,9 @@ local function checkTrack()
         if c and c.size ~= nil then
             local fit, how = namesFit(c.map)
             local size = try(function() return events().GetSize() end)
+            if not (fit and size == c.size) then
+                log("track not from memory: names " .. how .. ", clip size " .. tostring(size) .. " vs " .. tostring(c.size))
+            end
             if fit and size == c.size then
                 paramMap, mapKey, mapPlugin = c.map, key, c.plugin
                 knownSize = c.size
@@ -562,6 +573,15 @@ function P.OnLoad()
         local idx = i
         pcall(function() qs[idx].ValueString:listen(function() onQLink(idx) end, T) end)
     end
+    if TEST_HOOK then
+        pcall(function()
+            for n = 0, 15 do
+                P.mappings.script.AddNoteToScript(15, n)
+                P.mappings.script.AddCCToScript(15, n)
+            end
+        end)
+        log("TEST HOOK on: channel 16 notes 0-15 hold steps, CC 0-15 set Q-Links")
+    end
     P.timer.Start(50)
     log("loaded " .. VERSION .. " surface=" .. (surface() == mpc.controlSurface and "controlSurface" or "force") ..
         " stepButtons=" .. tostring(surface().stepSequencer ~= nil) .. " qlinks=" .. tostring(nQ))
@@ -579,9 +599,16 @@ function P.HandleTimer()
     local was = nHeld
     for n = 1, 16 do
         local ok, p = pcall(ss.IsPressed, n)
-        p = ok and p == true
+        p = (ok and p == true) or vheld[n] == true
         if p and not held[n] then held[n] = true nHeld = nHeld + 1
         elseif not p and held[n] then held[n] = nil nHeld = nHeld - 1 end
+    end
+    for i = #testQ, 1, -1 do   -- test hook: MPC reports a script-set Q-Link value a moment later
+        if since(testQ[i].t) >= 250 then
+            local idx = testQ[i].idx
+            table.remove(testQ, i)
+            pcall(onQLink, idx)
+        end
     end
     if was == 0 and nHeld > 0 then   -- first step down: remember every Q-Link's value
         local qs = surface().qlinks
@@ -590,6 +617,7 @@ function P.HandleTimer()
         -- shows a message on screen, so only when the event count differs from what we expect
         local size = try(function() return events().GetSize() end)
         if not reading and curKey == mapKey and since(lastRead) >= REREAD_MS and size ~= knownSize then
+            log("clip size " .. tostring(size) .. " differs from " .. tostring(knownSize) .. ": re-reading")
             local ok, err = pcall(startRefresh)
             if not ok then log("saving the track failed: " .. tostring(err)) end
         end
@@ -607,6 +635,19 @@ function P.HandleTimer()
         if not ok then log("saving the track failed: " .. tostring(err)) end
     end
     if not reading then   -- the lock list is being replaced while a read runs: wait for it
+        -- one hand moves one knob, maybe two: many Q-Links changing together is MPC re-sending its values (a
+        -- plugin swap, a save), not a lock. Drop them and take a fresh snapshot.
+        local cnt, parts, seen = 0, {}, {}
+        for key, e in pairs(pending) do
+            if not seen[e.pid] then seen[e.pid] = true cnt = cnt + 1 end
+            if #parts < 6 then parts[#parts + 1] = e.name .. " " .. string.format("%.3f", e.base) .. "->" .. string.format("%.3f", e.value) end
+        end
+        if cnt > BURST_MAX then
+            pending = {}
+            local qs = surface().qlinks
+            for i = 0, nQ - 1 do local ok, v = pcall(qs[i].GetValue) if ok then snap[i] = v end end
+            log("ignored " .. cnt .. " Q-Link changes at once (MPC re-sending values): " .. table.concat(parts, ", "))
+        end
         for key, e in pairs(pending) do
             if since(e.t) >= SETTLE_MS then pending[key] = nil startCommit(e) end
         end
@@ -623,7 +664,17 @@ function P.HandleTimer()
     end
 end
 
-function P.HandleMIDINoteOn() end
-function P.HandleMIDINoteOff() end
-function P.HandleMIDICC() end
+function P.HandleMIDINoteOn(ch, note, vel)
+    if TEST_HOOK and ch == 15 and note >= 0 and note < 16 then vheld[note + 1] = true log("TEST step " .. (note + 1) .. " down") end
+end
+function P.HandleMIDINoteOff(ch, note, vel)
+    if TEST_HOOK and ch == 15 and note >= 0 and note < 16 then vheld[note + 1] = nil log("TEST step " .. (note + 1) .. " up") end
+end
+function P.HandleMIDICC(ch, cc, val)
+    if TEST_HOOK and ch == 15 and cc >= 0 and cc < 16 then
+        local ok, err = pcall(function() surface().qlinks[cc].SetValue(val / 127) end)
+        testQ[#testQ + 1] = { idx = cc, t = now() }
+        log("TEST Q-Link " .. (cc + 1) .. " -> " .. string.format("%.3f", val / 127) .. (ok and "" or (" failed: " .. tostring(err))))
+    end
+end
 function P.HandleMIDISysex() end
