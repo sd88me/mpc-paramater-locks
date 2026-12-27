@@ -1,5 +1,7 @@
 # MPC parameter locks (Step Lock)
 
+![Step Lock: hold a step, turn a Q-Link, and that step keeps the value](https://raw.githubusercontent.com/sd88me/mpc-paramater-locks/main/docs/img/steplock.png)
+
 Hold a step button, turn a Q-Link, and that value is locked to that step only. The next step goes back
 to the sound you had before. This is the "parameter lock" workflow known from Elektron machines, on an
 Akai MPC, from any screen. You don't need to switch to the Step Sequencer's automation mode.
@@ -109,7 +111,9 @@ Scripts** off and on also restarts the script, which is handy while trying versi
   hold steps 15 and 16 for 2 seconds to remove every lock Step Lock made on the clip.
 - Locks follow MPC's step size, triplets included: at 1/8 the 16 steps cover two bars.
 - The track is saved only when it has to be: at the first lock on a track, and at the first lock after its clip
-  changed (you added notes, for example).
+  changed in another way than by holding steps (you recorded or edited notes, for example).
+- Notes you add by holding a step need no new save, and earlier locks end at the new note.
+- If holding a step removes its note, the note comes back when you turn a Q-Link.
 - A burst of Q-Link changes at once (MPC re-sending its values after a plugin swap or a save) is ignored,
   so it can't write locks you never made.
 - Locks are ordinary MPC automation: they save with the project and show in MPC's own editors.
@@ -123,7 +127,8 @@ Scripts** off and on also restarts the script, which is handy while trying versi
   "Create or select a clip first".
 - **Recorded automation is left alone:** if a parameter has automation that is not on MPC's step grid,
   Step Lock won't lock that parameter in that clip.
-- **The save box** appears at the first lock on a track, and at the first lock after its clip changed.
+- **The save box** appears at the first lock on a track, and at the first lock after its clip changed in another way than
+  by holding steps. A very short tap on a step can count as such a change.
 - **Depends on `package.loadlib`.** If a future MPC OS update stops scripts from loading native libraries,
   the parameter lookup stops working.
 - **Device testing so far (MPC Live III, MPC OS 3.11):** locks on three plugins, any-plugin parameter lookup,

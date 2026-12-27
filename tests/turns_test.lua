@@ -158,4 +158,35 @@ check(near(at(0, 240), 0.9), "an unknown time division falls back to 1/16")
 track, name, division = 33, "T33", "1/8" clips["33|1"] = { { id = 4107, t = 13, v = 0.2 }, { id = 4107, t = 471, v = 0.5 } } run(1000) lock(2, 0, 0.9)
 check(#clip() == 2, "recorded automation is left alone")
 
+-- a step mode where pressing a step enters a note (MPC adds it itself; undo takes it back)
+local undoList = {}
+mpc.commandManager = { CanUndo = function() return #undoList > 0 end, Redo = function() end,
+    Undo = function() table.remove(undoList)() end }
+local function press(n)
+    local t, c = (n - 1) * 240, clip()
+    pressed[n] = true
+    for i, e in ipairs(c) do if e.id == 1 and e.t == t then
+        local gone = table.remove(c, i) undoList[#undoList + 1] = function() table.insert(c, gone) end return end end
+    local new = { id = 1, t = t, v = 0 } table.insert(c, new)
+    undoList[#undoList + 1] = function() for i, e in ipairs(c) do if e == new then table.remove(c, i) return end end end
+end
+local function hasNote(n) for _, e in ipairs(clip()) do if e.id == 1 and e.t == (n - 1) * 240 then return true end end return false end
+fresh(40, "1/16") local s1 = saves
+press(2) run(200) turn(0, 0.9) run(2500) pressed[2] = nil run(500)
+press(10) run(200) turn(1, 0.8) run(1500) pressed[10] = nil run(500)
+check(saves == s1 + 1 and near(at(0, 240), 0.9) and near(at(1, 2160), 0.8), "steps that enter notes: one save for both locks (" .. saves - s1 .. ")")
+check(near(at(0, 2160), 0.35) and at(0, 480) == nil, "the first lock now lasts until the new note on step 10")
+press(6) run(200) turn(2, 0.7) run(1500) pressed[6] = nil run(500)
+check(saves == s1 + 1 and near(at(0, 1200), 0.35) and at(0, 2160) == nil, "a note on step 6 in between: the first lock ends there")
+check(near(at(2, 1200), 0.7) and near(at(2, 2160), 0.35), "and the lock on step 6 lasts until step 10")
+press(6) run(200) turn(1, 0.6) run(1500) pressed[6] = nil run(500)
+check(hasNote(6) and near(at(1, 1200), 0.6) and saves == s1 + 1, "a press that removes the note: the lock lands and the note is back")
+pressed[4] = true run(200) turn(3, 0.9) run(1500) pressed[4] = nil run(500)
+check(near(at(3, 720), 0.9) and not hasNote(4) and saves == s1 + 1, "a step mode that enters no notes still locks")
+press(15) press(16) run(5000) pressed[15], pressed[16] = nil, nil run(500)
+check(#clip() == 3 and hasNote(2) and hasNote(6) and hasNote(10), "15+16 clears the locks and leaves the notes (" .. #clip() .. " events)")
+local s2 = saves
+press(15) run(200) turn(0, 0.9) run(1500) pressed[15] = nil run(500)      -- step 15 now has a note
+pressed[15] = true run(100) press(16) run(4000) pressed[15], pressed[16] = nil, nil run(500)
+check(#clip() == 4 and hasNote(15) and not hasNote(16) and saves == s2, "clearing when only one of the two steps gets a note needs no save (" .. saves - s2 .. " saves, " .. #clip() .. " events)")
 rawprint(fails == 0 and "PASSED" or "FAILED") os.exit(fails == 0 and 0 or 1)

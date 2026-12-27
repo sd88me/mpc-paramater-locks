@@ -17,7 +17,7 @@
 -- Limits: the first page of 16 steps only (any step size); plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v23"
+local VERSION = "v24"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -205,7 +205,7 @@ local function computeWant(L, notes, clipEnd, hold)
         want[t0] = st.value
         local len = st.len or 240
         local b = t0 + len                             -- where the normal value comes back
-        if hold and notes then
+        if hold and notes and #notes > 0 then          -- no notes at all (yet): one step
             b = nil
             for _, n in ipairs(notes) do
                 -- a note a little late still belongs to this step; the value is back just before the next one
@@ -269,9 +269,10 @@ local reading = nil
 -- Saving a track flashes MPC's "Progress" pop-up (~0.7 s). It cannot be closed (MPC reopens it), so save rarely.
 local lastRead = 0
 local clipInfo = {}   -- track/clip key -> { notes = start times of the notes, clipEnd }
+local notesChanged = nil     -- the clip whose note list step presses changed: its locks may have to end elsewhere
 local rebuild         -- defined with the lock code below; the clip reader calls it
 local knownSize = nil   -- event count of the clip when the lock list last matched it (nil = not in step)
-local pressSize       -- Force: event count at the last look (defined here, used by the step pad code below)
+local pressSize       -- event count at the last look (defined here, used by the step press code below)
 local function noteSize() pressSize = nil if knownSize ~= nil then knownSize = try(function() return events().GetSize() end) end end
 
 -- Per track/clip memory, so switching back to a track does not save it again (saving flashes a box).
@@ -342,7 +343,7 @@ local function adoptLocks(r, text, byIndex)
     end
     if r.size == 0 then
         locksByKey[r.key] = {}; locks = locksByKey[r.key]
-        if FORCE then clipInfo[r.key] = { notes = {} } end
+        clipInfo[r.key] = { notes = {} }
         log("the selected clip is empty: no locks yet")
         return
     end
@@ -369,7 +370,7 @@ local function adoptLocks(r, text, byIndex)
     end
     locksByKey[r.key] = new
     locks = new
-    knownSize = r.size
+    knownSize, notesChanged = r.size, nil
     log(string.format("clip read: %d locks, %d notes, %d parameters with recorded automation left alone (%s, %d ms)",
         nLocks, #notes, nForeign, info, since(t0)))
     -- notes changed since the last read: move the restore points of the locks this script made
@@ -516,6 +517,16 @@ local function where(e)
     return string.format("pulse %d (step %d of %d pulses)", e.time, (e.time - BAR_OFFSET) // e.len + 1, e.len)
 end
 
+-- After step presses changed the notes: move the ends of the other locks to match.
+local function followNotes()
+    if notesChanged ~= curKey then return end
+    notesChanged = nil
+    for pid, L in pairs(locks) do
+        if L.mine and not L.foreign and next(L.steps) then rebuild(pid) end
+    end
+    noteSize()
+end
+
 local function commit(e)
     if e.key ~= curKey then log("track or clip changed before the lock was written; dropped") return end
     if try(function() return events().GetSize() end) == nil then
@@ -530,6 +541,7 @@ local function commit(e)
         if not L.steps[e.time] then return end
         L.steps[e.time] = nil
         rebuild(e.pid)
+        followNotes()
         noteSize()
         log("removed " .. e.name .. " at " .. where(e) .. " clip events=" .. tostring(events().GetSize()))
         return
@@ -537,6 +549,7 @@ local function commit(e)
     L.steps[e.time] = { value = e.value, base = base, len = e.len }
     L.mine = true
     rebuild(e.pid)
+    followNotes()
     noteSize()
     log("locked " .. e.name .. " (id " .. (ID_BASE + e.pid) .. ") at " .. where(e) .. " = " ..
         string.format("%.3f", e.value) .. " (base " .. string.format("%.3f", base) ..
@@ -648,9 +661,10 @@ local function useTurns()
     if #list > 0 then log("used " .. #list .. " knob turns made during the read") end
 end
 
--- Force: what the held step pads did to the clip.
+-- What the held steps did to the clip: pressing a step can add or remove a note. The script keeps its note list in
+-- step with that, so the track needs no new save, and puts a removed note back when a knob turns.
 local presses = {}       -- step -> { at = start time, d = nil | 1 | -1 }
-local confirmed = false  -- the clip changed when a pad went down: the pads are in a step mode
+local confirmed = false  -- Force: the clip changed when a pad went down, so the pads are in a step mode
 local early = {}         -- Q-Links turned before that was known
 local undone = false
 local recheck = {}       -- Q-Link -> when it moved: MPC reports a move a moment before GetValue has the new value
@@ -665,9 +679,16 @@ local function recording()
     return try(function() return mpc.clipMatrix.TrackIsRecording(mpc.tracks.currentTrack.GetIndex()) end) == true
 end
 
+local function hasNote(at)
+    local info = clipInfo[curKey or ""]
+    for _, t in ipairs(info and info.notes or {}) do if math.abs(t - at) < GRID then return true end end
+    return false
+end
+
 local function addNote(at, d)     -- keep the note list in step with a step press
     local info = clipInfo[curKey or ""]
     if not info or not info.notes then return end
+    notesChanged = curKey
     if d > 0 then info.notes[#info.notes + 1] = at table.sort(info.notes) return end
     for i, t in ipairs(info.notes) do
         if math.abs(t - at) < GRID then table.remove(info.notes, i) return end
@@ -690,6 +711,11 @@ local function watchClip()
     local new = {}
     for _, p in pairs(presses) do if p.d == nil and not p.other then new[#new + 1] = p end end
     local d = size - was
+    if knownSize == was and #new > math.abs(d) then      -- several steps: a note can only be added where there was none
+        local fit = {}
+        for _, p in ipairs(new) do if hasNote(p.at) == (d < 0) then fit[#fit + 1] = p end end
+        if #fit > 0 then new = fit end
+    end
     if #new == 0 or math.abs(d) > #new or recording() then return end
     local clean = math.abs(d) == #new
     for _, p in ipairs(new) do
@@ -707,7 +733,6 @@ end
 -- Put back the notes the held pads removed (all = true: also take away the ones they added).
 local function undoPresses(all)
     if undone or currentKey() ~= curKey then return end
-    undone = true
     local adds, removes = 0, 0
     for _, p in pairs(presses) do
         if p.mixed then return end
@@ -716,6 +741,7 @@ local function undoPresses(all)
     if adds > 0 and (removes > 0 or not all) then return end      -- only a clean case is undone
     local n = adds + removes
     if n == 0 then return end
+    undone = true
     local before = clipSize()
     local target, count = before + removes - adds, 0
     for _ = 1, n + 2 do                                            -- a knob move may sit on top of the list
@@ -750,7 +776,7 @@ function onQLink(idx, again)   -- assigns the local declared above
     local val = q.GetValue()
     -- MPC re-sends every Q-Link's value at times without anything moving
     if snap[idx] and math.abs(val - snap[idx]) < EPS then return end
-    if FORCE and not undone and not reading and not (playing and mapKey == curKey and paramMap[name] and isOurValue(paramMap[name], val)) then undoPresses(false) end
+    if not undone and not reading and not (playing and mapKey == curKey and paramMap[name] and isOurValue(paramMap[name], val)) then undoPresses(false) end
     if reading then keepTurn(idx, name, val) return end
     -- while playing, the knob also moves to lock values and the base by itself: ignore exactly those values
     -- (to remove a lock while playing, stop just short of the old value; SNAP catches it)
@@ -802,7 +828,7 @@ local function checkTrack()
             local fit, how = namesFit(c.map)
             if fit then
                 locksByKey[key] = {} locks = locksByKey[key]
-                if FORCE then clipInfo[key] = { notes = {} } end
+                clipInfo[key] = { notes = {} }
                 paramMap, mapKey, mapPlugin, knownSize = c.map, key, c.plugin, 0
                 mapCache[key] = { map = c.map, byIndex = c.byIndex, plugin = c.plugin, size = 0 }
                 log("empty clip on a known track: plugin=" .. tostring(c.plugin) .. " (names " .. how .. "), no save")
@@ -857,11 +883,12 @@ function P.HandleTimer()
         if p and not held[n] then
             held[n] = true nHeld = nHeld + 1
             dbg("step " .. n .. " down")
-            if FORCE and nHeld == 1 and idleChange and since(idleChange.t) <= 200 then pressSize = idleChange.was end
-            if FORCE then idleChange = nil presses[n] = { at = BAR_OFFSET + (n - 1) * stepPulses() } end
+            if nHeld == 1 and idleChange and since(idleChange.t) <= 200 then pressSize = idleChange.was end
+            idleChange = nil
+            presses[n] = { at = BAR_OFFSET + (n - 1) * stepPulses() }
         elseif not p and held[n] then held[n] = nil nHeld = nHeld - 1 dbg("step " .. n .. " up") end
     end
-    if FORCE and nHeld == 0 and was > 0 then presses, early, confirmed, undone = {}, {}, false, false end
+    if nHeld == 0 and was > 0 then presses, early, confirmed, undone = {}, {}, false, false end
     for i = #testQ, 1, -1 do   -- test hook: MPC reports a script-set Q-Link value a moment later
         if since(testQ[i].t) >= 250 then
             local idx = testQ[i].idx
@@ -875,7 +902,7 @@ function P.HandleTimer()
         local qs = surface().qlinks
         for i = 0, nQ - 1 do local ok, v = pcall(qs[i].GetValue) if ok then snap[i] = v end end
     end
-    if FORCE then watchClip() end
+    watchClip()
     if nHeld == 0 and since(lastPoll) >= TRACK_POLL_MS then
         lastPoll = now()
         pcall(checkTrack)
@@ -917,7 +944,7 @@ function P.HandleTimer()
         clearSince = clearSince or now()
         if since(clearSince) >= CLEAR_MS and not reading then
             clearSince = nil
-            if FORCE then undoPresses(true) end
+            undoPresses(true)
             local why = needsRead()
             if why and try(function() return events().GetSize() end) then
                 startRead(why)
