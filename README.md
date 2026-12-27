@@ -50,14 +50,16 @@ More:
 
 You need MPC OS 3.11 standalone hardware with **Preferences > Unverified Controller Scripts** switched on.
 
-1. Get the files:
-   - `script/stepLock.lua` and `script/stepLock.ini` from this repo;
-   - the helper library, both builds: `steplock_native_2_arm64.so` (64-bit models, such as the Live III) and
-     `steplock_native_2_armhf.so` (32-bit models, such as the Force). Build them with `native/build.sh`
-     (needs Docker with ARM emulation); prebuilt copies will be attached to releases. The script uses
-     whichever one fits the device, so you can copy both.
-2. Copy the files into a new folder `MPC Documents/Devices/Step Lock/` on the MPC's drive.
-3. Restart the MPC, or see the next paragraph.
+1. Download `StepLock-<version>.zip` from the [releases page](https://github.com/sd88me/mpc-paramater-locks/releases) and
+   unzip it. It holds one folder, `StepLock`, with the script and the helper library for 64-bit and 32-bit models.
+2. Copy the `StepLock` folder into `MPC Documents/Devices/` on the MPC's drive, replacing the old one if you're updating.
+3. Restart the MPC.
+
+**Updating from 0.1.0:** delete the old `Step Lock` folder (with a space) from `MPC Documents/Devices/`, or the script
+will be installed twice.
+
+To build the helper library yourself, run `native/build.sh` (needs Docker with ARM emulation) and put both `.so` files
+next to `stepLock.lua` and `stepLock.ini`.
 
 As shipped, the `.ini` names no MIDI port, so MPC starts the script when MPC starts. If you add a port your
 MPC has to `input=` and `output=` (an unused one; nothing is mapped on it), switching **Unverified Controller
@@ -135,8 +137,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 2. **Test the lock take-over and single-lock removal on more projects and plugins.**
 3. **Pages:** lock on the step-sequencer page you're looking at.
 4. **Drum and keygroup programs:** use MPC's per-note values (tune, filter, envelope, level, pan…) where they fit.
-5. **Packaging:** prebuilt helper on releases, one folder to copy, versioned updates.
-6. **Force and other models:** test, then step input from the Force's pads in step-sequencer mode.
+5. **Force and other models:** test, then step input from the Force's pads in step-sequencer mode.
 
 ## Repository layout
 
