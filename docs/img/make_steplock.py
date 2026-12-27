@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws docs/img/steplock.svg, the catalog picture (2:1, same look as the MPC Skipback one)."""
+"""Draws docs/img/steplock.svg, the catalog picture (16:10, the shape of a catalog card; same look as the MPC Skipback one)."""
 import math, os
 INK, OR, PAPER, BG, LINE, GREY, LANE = "#1B1B1A", "#FF5A1F", "#F4F1EA", "#E4E1D9", "#CBC6BA", "#8B877C", "#E9E5DB"
 MONO = "'Liberation Mono', 'DejaVu Sans Mono', Menlo, monospace"
@@ -21,20 +21,21 @@ def arc(cx, cy, r, a, b, stroke, sw):
     (x1, y1), (x2, y2) = polar(cx, cy, r, a), polar(cx, cy, r, b)
     path(f"M {x1:.1f} {y1:.1f} A {r} {r} 0 {int(b - a > 180)} 1 {x2:.1f} {y2:.1f}", stroke, sw)
 
-rect(0, 0, 1600, 800, 0, BG)
-rect(40, 40, 1520, 720, 36, PAPER, LINE, 2)
+rect(0, 0, 1600, 1000, 0, BG)
+rect(40, 40, 1520, 920, 36, PAPER, LINE, 2)
 for x in (78, 1522):
-    for y in (78, 722): circ(x, y, 7, BG, LINE, 2)
-text(112, 196, "step lock", 116, sp=-2, bold=True, font=SANS)
-text(116, 246, "MPC + FORCE  /  PARAMETER LOCKS", 24, GREY, 4)
-rect(116, 270, 96, 8, 4, OR)
+    for y in (78, 922): circ(x, y, 7, BG, LINE, 2)
+text(112, 206, "step lock", 132, sp=-2, bold=True, font=SANS)
+text(116, 262, "MPC + FORCE  /  PARAMETER LOCKS", 26, GREY, 4)
+rect(116, 288, 96, 8, 4, OR)
 for i, s in enumerate(("HOLD A STEP", "TURN A Q-LINK", "THAT STEP KEEPS THE VALUE")):
-    y = 341 + 58 * i
+    y = 366 + 66 * i
     circ(128, y, 19, "none", INK, 2.5)
     text(128, y + 6, f"0{i + 1}", 17, anchor="middle", bold=True)
-    text(166, y + 9, s, 26, sp=1.5)
+    text(166, y + 10, s, 30, sp=1.5)
 
 # hold a step ...
+o.append('<g transform="translate(-115 8) scale(1.12)">')
 rect(800, 166, 170, 116, 22, OR, INK, 3.5)
 rect(807, 173, 156, 102, 16, "none", PAPER, 2)
 text(884, 243, "13", 54, PAPER, anchor="middle", bold=True, font=SANS)
@@ -56,8 +57,10 @@ tx, ty = polar(cx, cy, 152, 70)
 o.append(f'<path d="M {tx:.1f} {ty:.1f} L {ax:.1f} {ay:.1f} L {bx:.1f} {by:.1f} Z" fill="{OR}"/>')
 text(cx, 398, "TURN", 20, sp=3, anchor="middle")
 
+o.append('</g>')
+
 # the lane: 16 steps, three of them locked
-X, W, Y, H = 112, 1376, 540, 150
+X, W, Y, H = 112, 1376, 660, 210
 rect(X, Y, W, H, 14, LANE, LINE, 2)
 base, lock = 0.42, {5: 0.68, 8: 0.2, 13: 0.88}
 inner, bottom, cell = H - 28, Y + H - 14, (W - 20) / 16
@@ -66,10 +69,10 @@ for n in range(1, 17):
     x, v = X + 10 + cell * (n - 1), lock.get(n, base)
     h = inner * v
     rect(x + 9, bottom - h, cell - 18, h, 7, OR if n in lock else "#B8B3A6")
-    text(x + cell / 2, 720, str(n), 17, OR if n in lock else GREY, anchor="middle", bold=n in lock)
+    text(x + cell / 2, 910, str(n), 24, OR if n in lock else GREY, anchor="middle", bold=n in lock)
 xl = X + 10 + cell * 12
-path(f"M {xl + 9:g} 526 L {xl + 9:g} 514 L {xl + cell - 9:g} 514 L {xl + cell - 9:g} 526", OR, 5)
-rect(xl + cell / 2 - 78, 470, 156, 34, 17, OR)
-text(xl + cell / 2, 494, "LOCKED", 21, PAPER, 3, "middle", True)
+path(f"M {xl + 9:g} {Y - 14} L {xl + 9:g} {Y - 26} L {xl + cell - 9:g} {Y - 26} L {xl + cell - 9:g} {Y - 14}", OR, 5)
+rect(xl + cell / 2 - 92, Y - 80, 184, 42, 21, OR)
+text(xl + cell / 2, Y - 50, "LOCKED", 26, PAPER, 3, "middle", True)
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "steplock.svg")
-open(out, "w").write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 800" width="1600" height="800">\n' + "\n".join(o) + "\n</svg>\n")
+open(out, "w").write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" width="1600" height="1000">\n' + "\n".join(o) + "\n</svg>\n")
