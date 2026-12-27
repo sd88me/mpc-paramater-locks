@@ -41,8 +41,10 @@ More:
 - **Clear the locks on this track and clip:** hold steps 15 and 16 together for 2 seconds.
 - **While playing:** locking works while the sequencer runs. Knob movement caused by playback of
   existing locks is recognised and ignored.
-- **The first time you select a track**, MPC briefly shows its "Progress" box: the script saves the track to
-  read its parameter table (see "How it works"). Switching back to a track it has already read is silent.
+- **The first lock on a track** takes about a second longer, and MPC briefly shows its "Progress" box: the script
+  saves the track to read its parameter table (see "How it works"). You can let go of the step and carry on; the
+  lock is written when the read is done. Stay on the track until then. Selecting tracks and entering notes never
+  shows the box.
 
 ## Install
 
@@ -74,8 +76,8 @@ Scripts** off and on also restarts the script, which is handy while trying versi
      track file into a plain Lua file. This is needed because MPC 3.11 scripts can't read files themselves;
   3. loads that file with `loadfile` and looks up the Q-Link's name in the table.
 
-  This happens about 2 s after you select a track it hasn't read yet, takes about 0.2 s, and works for any
-  plugin with no parameter lists. The same file holds the clip's events, so the script also reads the locks
+  This happens when you turn a Q-Link with a step held on a track it hasn't read yet, or whose clip changed since,
+  and works for any plugin with no parameter lists. Knob turns made during the read are kept and written after it. The same file holds the clip's events, so the script also reads the locks
   already in the clip: locks survive script and project reloads.
   The helper uses no Lua internals at all (fixed file paths, no arguments, no return values), so it
   doesn't depend on how MPC builds its Lua.
@@ -99,28 +101,28 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 - Locks you made earlier are read back from the clip, so you can change or remove them after reloading
   the project or the script. Turn a locked knob back to its normal value to remove that one lock;
   hold steps 15 and 16 for 2 seconds to remove every lock Step Lock made on the clip.
-- Switching back to a track you have already used doesn't save it again, so the save box shows only on the
-  first visit to each track.
+- Locks follow MPC's step size, triplets included: at 1/8 the 16 steps cover two bars.
+- The track is saved only when it has to be: at the first lock on a track, and at the first lock after its clip
+  changed (you added notes, for example).
 - A burst of Q-Link changes at once (MPC re-sending its values after a plugin swap or a save) is ignored,
   so it can't write locks you never made.
 - Locks are ordinary MPC automation: they save with the project and show in MPC's own editors.
 
 ## Limitations
 
-- **Bar 1 only.** Locks go into the first bar of the clip. The script can't see which step-sequencer
-  page you're on.
-- **4/4, 16 steps of a 16th note each** (240 pulses at 960 PPQ).
+- **First page only.** Locks go to the first 16 steps of the clip, at whatever step size MPC's time division is
+  set to (at 1/8 that is two bars). The script can't see which step-sequencer page you're on.
 - **Plugin tracks only.** Drum and keygroup program parameters, track volume, pan and sends aren't supported.
 - **Clip workflow only:** the track needs a clip in the selected slot. With an empty slot the script shows
   "Create or select a clip first".
-- **Recorded automation is left alone:** if a parameter has automation that is not on step starts in bar 1,
+- **Recorded automation is left alone:** if a parameter has automation that is not on MPC's step grid,
   Step Lock won't lock that parameter in that clip.
-- **The save box** appears the first time each track is read after the script loads.
+- **The save box** appears at the first lock on a track, and at the first lock after its clip changed.
 - **Depends on `package.loadlib`.** If a future MPC OS update stops scripts from loading native libraries,
   the parameter lookup stops working.
 - **Device testing so far (MPC Live III, MPC OS 3.11):** locks on three plugins, any-plugin parameter lookup,
   hold until the next note, a lock on a step without a note, changing a lock after reloading the script,
-  removing one lock, adding a note and the lock's end following it, track memory (no second save), and
+  removing one lock, locks at 1/8 (bar 2) and 1/16 in the same clip, adding a note and the lock's end following it, track memory (no second save), and
   clearing. The sound of the restore point at playback has not been checked by ear since the last changes.
 - **Tested on the MPC Live III only.** The script picks the Force's panel API (`mpc.force`) when there is no
   `mpc.controlSurface`, and a 32-bit helper is built, but neither has run on a device yet. Step input on the
@@ -131,8 +133,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 
 1. **Erase + step to remove a lock.** Scripts can't see the Erase button, so this needs another route.
 2. **Test the lock take-over and single-lock removal on more projects and plugins.**
-3. **Bars and pages:** lock on the step-sequencer page you're looking at, using the clip length and time
-   signature from the saved track.
+3. **Pages:** lock on the step-sequencer page you're looking at.
 4. **Drum and keygroup programs:** use MPC's per-note values (tune, filter, envelope, level, pan…) where they fit.
 5. **Packaging:** prebuilt helper on releases, one folder to copy, versioned updates.
 6. **Force and other models:** test, then step input from the Force's pads in step-sequencer mode.
@@ -140,6 +141,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 ## Repository layout
 
 - `script/`: the controller script (`stepLock.lua`, `stepLock.ini`).
+- `tests/`: offline tests against a pretend MPC (`lua5.4 tests/turns_test.lua`).
 - `native/`: the helper library source (`steplock_native.c`) and `build.sh` (64-bit and 32-bit ARM).
 - `exports/`: pattern exports used to check what MPC stores.
 
@@ -152,7 +154,7 @@ Found while building this (MPC Live III, MPC OS 3.11), in case it helps other sc
 - `mpc.project.SaveTrack(name, path)` writes a gzip track file **in the background**: poll until it is complete.
   Saving shows MPC's "Progress" pop-up for about 0.7 s. `mpc.ui.popups.CloseCurrentPopup()` closes it, but
   MPC reopens it straight away. Saving also makes MPC re-send every Q-Link value.
-- Don't save a track right after a plugin was created on it: in testing this froze MPC. Waiting about 2 s helps.
+- A program-automation event is stored by its number; the name you pass to `CreateProgramAutomationEvent` is ignored.
 - A clip's events can be created, changed and deleted, but not read: there is no event getter.
   `Create…Event` returns a handle; read existing events from a saved track instead.
 - Two automation events for the same parameter at the same time are one event.
