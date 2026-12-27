@@ -55,11 +55,16 @@ More:
 
 You need MPC OS 3.11 standalone hardware with **Preferences > Unverified Controller Scripts** switched on.
 
-1. Download `StepLock-<version>.zip` from the [releases page](https://github.com/sd88me/mpc-paramater-locks/releases) and
-   unzip it. It holds one folder, `StepLock`, with the script and the helper library for 64-bit and 32-bit models.
-2. Copy the `StepLock` folder into `MPC Documents/Devices/` on the MPC's drive (`Force Documents/Devices/` on a Force),
-   replacing the old one if you're updating.
-3. Restart the MPC.
+1. Download the zip for your device from the [releases page](https://github.com/sd88me/mpc-paramater-locks/releases):
+   - **Akai Force:** `StepLock-<version>-mpc-armv7.zip`
+   - **MPC Live III:** `StepLock-<version>-mpc-aarch64.zip`
+2. Unzip it. Copy only the inner `StepLock` folder into `MPC Documents/Devices/` on the MPC's drive, or
+   `Force Documents/Devices/` on a Force. If you're updating, delete the old `StepLock` folder first.
+3. Restart the device.
+
+To uninstall, delete the `StepLock` folder and restart. If you have SSH access, `install.sh` and `uninstall.sh` in the
+zip do all of this for you (see `INSTALL.md`). If a Force also has an `MPC Documents` folder, the installer asks which
+one to use: run `sh install.sh -t "/sdcard/Force Documents/Devices"`.
 
 **Updating from 0.1.0:** delete the old `Step Lock` folder (with a space) from `MPC Documents/Devices/`, or the script
 will be installed twice.
