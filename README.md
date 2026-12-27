@@ -8,15 +8,14 @@ Step Lock is an MPC controller script (Lua) plus a small native helper library. 
 automation events into the clip, so the locks play back, save, load and export like automation you
 made by hand.
 
-> **Status: first release, MPC Live III.** Tested on an MPC Live III with MPC OS 3.11, on plugin tracks.
-> The script and helper are built to work on other MPC OS 3.11 standalone models (MPC Live, One, Key, X and
-> the Force), but none of those has been tried yet: please report what you find. Keep backups of projects
-> you care about.
+> **Status: MPC Live III and Akai Force.** Tested on both with MPC OS 3.11, on plugin tracks. The script and helper are
+> built to work on other MPC OS 3.11 standalone models with step buttons too, but none of those has been tried yet:
+> please report what you find. Keep backups of projects you care about.
 
 ## How to use it
 
 1. Select a plugin track and a clip.
-2. Hold a step button (1–16).
+2. Hold a step button (1–16). On the Force, press Step Seq and hold a step pad (see below).
 3. Turn any Q-Link that controls a plugin parameter.
 4. Keep holding the step for about half a second after you stop turning. The lock is written then.
 5. Let go. Play the clip: the parameter jumps to the locked value on that step.
@@ -26,10 +25,6 @@ a note (or another lock), not just for one 16th. A long note keeps its locked so
 step without a note changes whatever is still sounding, until the next note. After the last note of the clip it
 holds until the clip loops. To make every lock last exactly one step instead, set `HOLD_UNTIL_NEXT_NOTE = false`
 at the top of `stepLock.lua`. If you add or remove notes later, the script moves the end of its locks to match.
-
-The script learns the clip's notes when it reads the clip: when you select the track, and when you press a step
-after the clip's events changed. So after entering notes, press and release one step (without turning a knob)
-before the first lock; until the notes are known, a lock lasts one step.
 
 More:
 
@@ -46,13 +41,22 @@ More:
   lock is written when the read is done. Stay on the track until then. Selecting tracks and entering notes never
   shows the box.
 
+### On the Force
+
+- Use a step mode where the top four rows are the steps: **Drum**, **Melodic** or one of the **8x4** modes. That gives you
+  32 steps. Don't lock in **Lanes** mode: its rows are notes, so a lock can land on the wrong step.
+- Holding a step pad adds a note to an empty step, as usual. If the step already has a note, MPC removes it when you
+  press the pad; as soon as you turn a Q-Link, Step Lock puts it back.
+- In Launch and Note mode, holding a pad and turning a Q-Link makes no lock.
+
 ## Install
 
 You need MPC OS 3.11 standalone hardware with **Preferences > Unverified Controller Scripts** switched on.
 
 1. Download `StepLock-<version>.zip` from the [releases page](https://github.com/sd88me/mpc-paramater-locks/releases) and
    unzip it. It holds one folder, `StepLock`, with the script and the helper library for 64-bit and 32-bit models.
-2. Copy the `StepLock` folder into `MPC Documents/Devices/` on the MPC's drive, replacing the old one if you're updating.
+2. Copy the `StepLock` folder into `MPC Documents/Devices/` on the MPC's drive (`Force Documents/Devices/` on a Force),
+   replacing the old one if you're updating.
 3. Restart the MPC.
 
 **Updating from 0.1.0:** delete the old `Step Lock` folder (with a space) from `MPC Documents/Devices/`, or the script
@@ -68,7 +72,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 ## How it works
 
 - **Seeing what you do.** The script polls the step buttons
-  (`mpc.controlSurface.stepSequencer.IsPressed`) and listens to every Q-Link's value. When a Q-Link moves
+  (`mpc.controlSurface.stepSequencer.IsPressed`; on the Force the pads, `mpc.force.pads.IsPressed`) and listens to every Q-Link's value. When a Q-Link moves
   while a step is held, it remembers the step, the Q-Link's target name and the new value.
 - **Finding the parameter.** MPC needs an automation number for the parameter, and the Lua API doesn't
   provide it. However, MPC stores each plugin track's Q-Link layout, with every parameter's name and
@@ -95,7 +99,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 
 ## Features
 
-- Parameter locks from any screen, with the step buttons and Q-Links.
+- Parameter locks from any screen, with the step buttons and Q-Links; on the Force with the step pads (32 steps).
 - Any plugin: the parameter table is read from the track, not from a built-in list.
 - Several steps and several parameters per lock gesture.
 - A lock holds until the next step that has a note or a lock, like the Elektron lock (one step only is a setting).
@@ -112,7 +116,7 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 
 ## Limitations
 
-- **First page only.** Locks go to the first 16 steps of the clip, at whatever step size MPC's time division is
+- **First page only.** Locks go to the first 16 steps (32 on the Force) of the clip, at whatever step size MPC's time division is
   set to (at 1/8 that is two bars). The script can't see which step-sequencer page you're on.
 - **Plugin tracks only.** Drum and keygroup program parameters, track volume, pan and sends aren't supported.
 - **Clip workflow only:** the track needs a clip in the selected slot. With an empty slot the script shows
@@ -124,11 +128,10 @@ Scripts** off and on also restarts the script, which is handy while trying versi
   the parameter lookup stops working.
 - **Device testing so far (MPC Live III, MPC OS 3.11):** locks on three plugins, any-plugin parameter lookup,
   hold until the next note, a lock on a step without a note, changing a lock after reloading the script,
-  removing one lock, locks at 1/8 (bar 2) and 1/16 in the same clip, adding a note and the lock's end following it, track memory (no second save), and
-  clearing. The sound of the restore point at playback has not been checked by ear since the last changes.
-- **Tested on the MPC Live III only.** The script picks the Force's panel API (`mpc.force`) when there is no
-  `mpc.controlSurface`, and a 32-bit helper is built, but neither has run on a device yet. Step input on the
-  Force (no step buttons; steps are on the pads) is not done.
+  removing one lock, locks at 1/8 (bar 2) and 1/16 in the same clip, adding a note and the lock's end following it,
+  track memory (no second save), and clearing. The sound of the restore point at playback has not been checked by ear since the last changes.
+- **Tested on the Force (MPC OS 3.11):** locks on empty steps and on steps with a note, while playing, in Launch and Note
+  mode (no lock), and clearing, with one plugin. While a clip is recording, step pads make no locks.
 - MPC writes `/tmp/steplock-track.xtk` and the helper writes `/tmp/steplock-track.lua` each time a track is read.
 
 ## Roadmap
@@ -137,18 +140,22 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 2. **Test the lock take-over and single-lock removal on more projects and plugins.**
 3. **Pages:** lock on the step-sequencer page you're looking at.
 4. **Drum and keygroup programs:** use MPC's per-note values (tune, filter, envelope, level, pan…) where they fit.
-5. **Force and other models:** test, then step input from the Force's pads in step-sequencer mode.
+5. **Other models:** test on more MPCs.
 
 ## Repository layout
 
 - `script/`: the controller script (`stepLock.lua`, `stepLock.ini`).
-- `tests/`: offline tests against a pretend MPC (`lua5.4 tests/turns_test.lua`).
+- `tests/`: offline tests against a pretend MPC (`lua5.4 tests/turns_test.lua`, and `tests/force_test.lua` for the Force).
 - `native/`: the helper library source (`steplock_native.c`) and `build.sh` (64-bit and 32-bit ARM).
 - `exports/`: pattern exports used to check what MPC stores.
 
 ## What MPC 3.11 controller scripts can and can't do
 
 Found while building this (MPC Live III, MPC OS 3.11), in case it helps other script authors:
+
+- On the Force a script can't tell which pad mode is on (`stepSequencer.GetCurrentMode()` always says "Drum Seq"). Pads count
+  from 1 at the bottom left. In a step mode a press changes the clip's event count at once, and
+  `mpc.commandManager.Undo()` takes it back.
 
 - No `io` or `os` library. `mpc.filesystem` exists but only has `Help` (the SDK docs list `Read`/`Write`).
 - `package.loadlib` works, and so does `loadfile`. A native library can bridge what Lua can't do.

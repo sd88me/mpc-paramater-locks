@@ -10,10 +10,14 @@
 -- Saving shows MPC's "Progress" box, so the track is read only when a knob is turned with a step held, and only
 -- if it (or its clip) changed since the last read. What is turned during the read is kept and written after it.
 --
+-- On the Force the step pads (the top four rows, 32 steps) are the step buttons. A script can't ask which pad mode is
+-- on, but in a step mode pressing a step pad adds or removes a note, so the clip's event count changes; in Note and
+-- Launch mode it doesn't. Only such a press counts as a held step. A note removed that way is put back with Undo.
+--
 -- Limits: the first page of 16 steps only (any step size); plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v22"
+local VERSION = "v23"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -32,6 +36,7 @@ local HOLD_UNTIL_NEXT_NOTE = true
 local WRITE_DELAY_MS = 150   -- wait after restoring the live value, before writing events
 local TRACK_POLL_MS = 500    -- how often to check whether the selected track or clip changed
 local TEST_HOOK = false        -- developer switch: MIDI channel 16 notes 0-15 = hold step 1-16, CC 0-15 = set Q-Link 1-16
+local DEBUG = false            -- log every step pad press and clip change (Force)
 local BURST_MAX = 3          -- more Q-Link changes than this at once are not a person turning knobs
 local ID_BASE = 4096         -- plugin parameter automation id = 4096 + automation index
 
@@ -43,6 +48,9 @@ local NATIVES = { DIR .. "/steplock_native_2_arm64.so", DIR .. "/steplock_native
 local NATIVE = nil   -- the one that loaded
 local TRACK_XTK = "/tmp/steplock-track.xtk"   -- fixed in steplock_native.c too
 local TRACK_LUA = "/tmp/steplock-track.lua"
+
+local FORCE = DIR:find("/Force Documents/", 1, true) ~= nil   -- the Force also has an mpc.controlSurface, so go by the folder
+local NSTEPS = FORCE and 32 or 16
 
 local held, nHeld, nQ = {}, 0, 0
 local snap = {}               -- Q-Link raw values taken when the first step goes down
@@ -62,6 +70,7 @@ local vheld = {}   -- test hook: steps held through MIDI
 local testQ = {}   -- test hook: Q-Links set through MIDI, handled once MPC has applied the value
 
 local function log(msg) print("STEPLOCK " .. msg) end
+local function dbg(msg) if DEBUG then log("  " .. msg) end end
 local function now() return P.timer.Now() end
 local function since(t) return (now() - t) & 0xFFFFFFFF end
 local function events() return mpc.clipMatrix.selectedClip.events end
@@ -262,7 +271,8 @@ local lastRead = 0
 local clipInfo = {}   -- track/clip key -> { notes = start times of the notes, clipEnd }
 local rebuild         -- defined with the lock code below; the clip reader calls it
 local knownSize = nil   -- event count of the clip when the lock list last matched it (nil = not in step)
-local function noteSize() if knownSize ~= nil then knownSize = try(function() return events().GetSize() end) end end
+local pressSize       -- Force: event count at the last look (defined here, used by the step pad code below)
+local function noteSize() pressSize = nil if knownSize ~= nil then knownSize = try(function() return events().GetSize() end) end end
 
 -- Per track/clip memory, so switching back to a track does not save it again (saving flashes a box).
 -- An entry is trusted only if every Q-Link name (at least 4) is in its table and the clip's event count is
@@ -332,6 +342,7 @@ local function adoptLocks(r, text, byIndex)
     end
     if r.size == 0 then
         locksByKey[r.key] = {}; locks = locksByKey[r.key]
+        if FORCE then clipInfo[r.key] = { notes = {} } end
         log("the selected clip is empty: no locks yet")
         return
     end
@@ -637,17 +648,109 @@ local function useTurns()
     if #list > 0 then log("used " .. #list .. " knob turns made during the read") end
 end
 
-local function onQLink(idx)
+-- Force: what the held step pads did to the clip.
+local presses = {}       -- step -> { at = start time, d = nil | 1 | -1 }
+local confirmed = false  -- the clip changed when a pad went down: the pads are in a step mode
+local early = {}         -- Q-Links turned before that was known
+local undone = false
+local recheck = {}       -- Q-Link -> when it moved: MPC reports a move a moment before GetValue has the new value
+local pressKey = nil     -- the clip at the last look
+local idleChange = nil   -- the clip changed with no pad down: MPC can report the note before the pad
+local onQLink
+
+local function clipSize() return try(function() return events().GetSize() end) end
+
+local function recording()
+    if try(mpc.sequencer.IsRecording) == true then return true end
+    return try(function() return mpc.clipMatrix.TrackIsRecording(mpc.tracks.currentTrack.GetIndex()) end) == true
+end
+
+local function addNote(at, d)     -- keep the note list in step with a step press
+    local info = clipInfo[curKey or ""]
+    if not info or not info.notes then return end
+    if d > 0 then info.notes[#info.notes + 1] = at table.sort(info.notes) return end
+    for i, t in ipairs(info.notes) do
+        if math.abs(t - at) < GRID then table.remove(info.notes, i) return end
+    end
+end
+
+-- Called every tick, before and after the pads are read.
+local function watchClip()
+    local size = clipSize()
+    local was = pressSize
+    pressSize = size
+    local key = currentKey()
+    local moved = key ~= pressKey            -- Launch mode: the pad selected another clip
+    pressKey = key
+    if moved then for _, p in pairs(presses) do p.other = true end end
+    if size ~= was then dbg("clip size " .. tostring(was) .. " -> " .. tostring(size) .. " held=" .. nHeld .. " known=" .. tostring(knownSize) .. " reading=" .. tostring(reading ~= nil)) end
+    if was == nil or size == nil or size == was then return end
+    if moved then idleChange = nil return end
+    if nHeld == 0 then idleChange = { was = was, t = now() } return end
+    local new = {}
+    for _, p in pairs(presses) do if p.d == nil and not p.other then new[#new + 1] = p end end
+    local d = size - was
+    if #new == 0 or math.abs(d) > #new or recording() then return end
+    local clean = math.abs(d) == #new
+    for _, p in ipairs(new) do
+        p.d = d > 0 and 1 or -1
+        if clean and knownSize == was then addNote(p.at, p.d) end
+        if not clean then p.mixed = true end
+    end
+    if clean and knownSize == was then knownSize = size end
+    confirmed = true
+    local list = early
+    early = {}
+    for idx in pairs(list) do pcall(onQLink, idx) end
+end
+
+-- Put back the notes the held pads removed (all = true: also take away the ones they added).
+local function undoPresses(all)
+    if undone or currentKey() ~= curKey then return end
+    undone = true
+    local adds, removes = 0, 0
+    for _, p in pairs(presses) do
+        if p.mixed then return end
+        if p.d == 1 then adds = adds + 1 elseif p.d == -1 then removes = removes + 1 end
+    end
+    if adds > 0 and (removes > 0 or not all) then return end      -- only a clean case is undone
+    local n = adds + removes
+    if n == 0 then return end
+    local before = clipSize()
+    local target, count = before + removes - adds, 0
+    for _ = 1, n + 2 do                                            -- a knob move may sit on top of the list
+        if clipSize() == target or try(mpc.commandManager.CanUndo) ~= true then break end
+        pcall(mpc.commandManager.Undo)
+        count = count + 1
+    end
+    if clipSize() == target then
+        if knownSize == before then
+            knownSize = target
+            for _, p in pairs(presses) do if p.d then addNote(p.at, -p.d) end end
+        end
+        log("put back what the step pads changed (" .. count .. " undo)")
+    else
+        for _ = 1, count do pcall(mpc.commandManager.Redo) end
+        log("could not put back what the step pads changed: size " .. tostring(before) .. " -> " .. tostring(clipSize()) .. ", wanted " .. target)
+    end
+    pressSize = nil
+end
+
+function onQLink(idx, again)   -- assigns the local declared above
     if nHeld == 0 then return end
+    if not again then recheck[idx] = now() end
+    dbg("knob " .. idx .. " moved; confirmed=" .. tostring(confirmed) .. " reading=" .. tostring(reading ~= nil))
+    if FORCE and not confirmed then early[idx] = true dbg("knob " .. idx .. " before the clip changed") return end
     local playing = try(mpc.sequencer.IsPlaying) == true
     if not LOCK_WHILE_PLAYING and playing then return end
     if ((ignoreUntil - now()) & 0xFFFFFFFF) < 1000 then return end   -- our own SetValue echo
     local q = surface().qlinks[idx]
     local name = q.TargetName.value
-    if name == nil or name == "" then return end
+    if name == nil or name == "" or name == "PLAYHEAD" then return end   -- PLAYHEAD moves by itself during playback
     local val = q.GetValue()
     -- MPC re-sends every Q-Link's value at times without anything moving
     if snap[idx] and math.abs(val - snap[idx]) < EPS then return end
+    if FORCE and not undone and not reading and not (playing and mapKey == curKey and paramMap[name] and isOurValue(paramMap[name], val)) then undoPresses(false) end
     if reading then keepTurn(idx, name, val) return end
     -- while playing, the knob also moves to lock values and the base by itself: ignore exactly those values
     -- (to remove a lock while playing, stop just short of the old value; SNAP catches it)
@@ -699,6 +802,7 @@ local function checkTrack()
             local fit, how = namesFit(c.map)
             if fit then
                 locksByKey[key] = {} locks = locksByKey[key]
+                if FORCE then clipInfo[key] = { notes = {} } end
                 paramMap, mapKey, mapPlugin, knownSize = c.map, key, c.plugin, 0
                 mapCache[key] = { map = c.map, byIndex = c.byIndex, plugin = c.plugin, size = 0 }
                 log("empty clip on a known track: plugin=" .. tostring(c.plugin) .. " (names " .. how .. "), no save")
@@ -725,7 +829,7 @@ function P.OnLoad()
     end
     P.timer.Start(50)
     log("loaded " .. VERSION .. " surface=" .. (surface() == mpc.controlSurface and "controlSurface" or "force") ..
-        " stepButtons=" .. tostring(surface().stepSequencer ~= nil) .. " qlinks=" .. tostring(nQ))
+        " steps=" .. (FORCE and "Force pads" or surface().stepSequencer and "buttons" or "none") .. " qlinks=" .. tostring(nQ))
 end
 
 function P.OnUnload()
@@ -735,15 +839,29 @@ function P.OnUnload()
     log("unloaded (locks already written stay in the clip)")
 end
 
+-- Is step n down? Force pads count from 1 at the bottom left; the steps start at the top left (57).
+local function stepDown(n)
+    local ok, p
+    if FORCE then ok, p = pcall(mpc.force.pads.IsPressed, 57 - 8 * ((n - 1) // 8) + (n - 1) % 8)
+    else ok, p = pcall(surface().stepSequencer.IsPressed, n) end
+    return ok and p == true
+end
+
 function P.HandleTimer()
-    local ss = surface().stepSequencer
-    local was = nHeld
-    for n = 1, 16 do
-        local ok, p = pcall(ss.IsPressed, n)
-        p = (ok and p == true) or vheld[n] == true
-        if p and not held[n] then held[n] = true nHeld = nHeld + 1
-        elseif not p and held[n] then held[n] = nil nHeld = nHeld - 1 end
+    for idx, t in pairs(recheck) do          -- before the pads are read, so a step let go just now still counts
+        if since(t) >= 30 then recheck[idx] = nil pcall(onQLink, idx, true) end
     end
+    local was = nHeld
+    for n = 1, NSTEPS do
+        local p = stepDown(n) or vheld[n] == true
+        if p and not held[n] then
+            held[n] = true nHeld = nHeld + 1
+            dbg("step " .. n .. " down")
+            if FORCE and nHeld == 1 and idleChange and since(idleChange.t) <= 200 then pressSize = idleChange.was end
+            if FORCE then idleChange = nil presses[n] = { at = BAR_OFFSET + (n - 1) * stepPulses() } end
+        elseif not p and held[n] then held[n] = nil nHeld = nHeld - 1 dbg("step " .. n .. " up") end
+    end
+    if FORCE and nHeld == 0 and was > 0 then presses, early, confirmed, undone = {}, {}, false, false end
     for i = #testQ, 1, -1 do   -- test hook: MPC reports a script-set Q-Link value a moment later
         if since(testQ[i].t) >= 250 then
             local idx = testQ[i].idx
@@ -757,6 +875,7 @@ function P.HandleTimer()
         local qs = surface().qlinks
         for i = 0, nQ - 1 do local ok, v = pcall(qs[i].GetValue) if ok then snap[i] = v end end
     end
+    if FORCE then watchClip() end
     if nHeld == 0 and since(lastPoll) >= TRACK_POLL_MS then
         lastPoll = now()
         pcall(checkTrack)
@@ -794,10 +913,11 @@ function P.HandleTimer()
         local w = writes[i]
         if since(w.at) >= WRITE_DELAY_MS then table.remove(writes, i) commit(w.e) end
     end
-    if held[15] and held[16] then
+    if held[15] and held[16] and (confirmed or not FORCE) then
         clearSince = clearSince or now()
         if since(clearSince) >= CLEAR_MS and not reading then
             clearSince = nil
+            if FORCE then undoPresses(true) end
             local why = needsRead()
             if why and try(function() return events().GetSize() end) then
                 startRead(why)

@@ -60,9 +60,11 @@ assert(realLoadfile("script/stepLock.lua"))()
 local P = stepLock
 local function run(ms) for _ = 1, ms // 50 do clock = clock + 50 P.HandleTimer() end end
 local function turn(i, v) links[i].v = v links[i].cb() end
+local function flick(i, v) links[i].cb() links[i].v = v end     -- one report, and the new value only after it
 local function at(i, t) for _, e in ipairs(clip()) do if e.id == 4096 + 11 + i and e.t == t then return e.v end end end
 local function near(a, b) return a ~= nil and math.abs(a - b) < 1e-6 end
 
+-- TESTS (force_test.lua uses everything above this line)
 clips["0|1"], clips["1|1"], clips["1|2"] = {}, {}, {}
 P.OnLoad() run(5000)
 track, name = 1, "Pads" run(5000) track, name = 0, "Bass" run(5000)
@@ -79,6 +81,8 @@ check(near(links[0].v, 0.35), "the live knob is back")
 pressed[9] = true run(200) turn(1, 0.7) run(1500) pressed[9] = nil run(1000)
 check(saves == 1 and near(at(1, 1920), 0.7), "the next lock needs no read")
 
+pressed[11] = true run(200) flick(1, 0.6) run(50) pressed[11] = nil run(1500)
+check(near(at(1, 2400), 0.6), "a quick flick, reported once before its value is there, still locks")
 track, name = 1, "Pads" run(1000)     -- two steps, one after another, during one read
 pressed[1] = true run(100) turn(0, 0.8) run(100) pressed[1] = nil run(100)
 pressed[4] = true run(100) turn(0, 0.2) run(100) pressed[4] = nil run(3000)
