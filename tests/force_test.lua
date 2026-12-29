@@ -5,7 +5,7 @@ head = head:gsub('assert%(realLoadfile%("script/stepLock.lua"%)%)%(%)', function
     return [[do local h = assert(io.open("script/stepLock.lua")) local src = h:read("a") h:close()
         assert(load(src, "@/sdcard/Force Documents/Devices/StepLock/stepLock.lua"))() end]] end)
 local body = ([==[
-local asked, lastHit = 0, nil
+local lastHit = nil asked = 0
 local hint = HINT   -- nil: LastHitPad gives nothing; 0: the pad; -1: counted from 0
 local pads, padMode, recordingNow, undo, redo = {}, "step", false, {}, {}
 local function copy() local c = {} for i, e in ipairs(clip()) do c[i] = { id = e.id, t = e.t, v = e.v } end return c end

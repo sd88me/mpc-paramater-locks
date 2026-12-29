@@ -13,6 +13,7 @@ local track, row, name = 0, 1, "Bass"
 local clips = {}                       -- "track|row" -> list of events
 local function clip() return clips[track .. "|" .. row] end
 local links = {}
+local asked = 0   -- how often a step button was asked about: each one holds up MPC's screen for about 3 ms
 local function link(i, n, v)
     local L = { v = v, TargetName = { value = n }, cb = nil }
     L.GetValue = function() return L.v end
@@ -32,7 +33,7 @@ end
 evs.DeleteEvent = function(h) for i, e in ipairs(clip()) do if e.id .. "@" .. e.t == h then table.remove(clip(), i) return end end end
 evs.SetAutomationValue = function(h, v) for _, e in ipairs(clip()) do if e.id .. "@" .. e.t == h then e.v = v end end return h end
 mpc = {
-    controlSurface = { qlinks = links, stepSequencer = { IsPressed = function(n) return pressed[n] == true end } },
+    controlSurface = { qlinks = links, stepSequencer = { IsPressed = function(n) asked = asked + 1 return pressed[n] == true end } },
     clipMatrix = { selectedClip = { events = evs }, GetSelectedClipRow = function() return row end },
     tracks = { currentTrack = { GetIndex = function() return track end, Name = setmetatable({}, { __index = function() return name end }) } },
     sequencer = { IsPlaying = function() return playing end, quantiser = { GetTimeDivision = function() return division end } },
@@ -121,10 +122,23 @@ check(#clip() == 0, "15+16 clears the locks")
 track, name = 8, "Copy 2" clips["8|1"] = { { id = 4107, t = 0, v = 0.35 }, { id = 4107, t = 480, v = 0.9 }, { id = 4107, t = 720, v = 0.35 } } run(1000)
 pressed[15], pressed[16] = true, true run(5000) pressed[15], pressed[16] = nil, nil run(500)
 check(#clip() == 0, "15+16 on a track not read yet clears them too")
--- step sizes: the step button's place in the clip follows MPC's time division
-clipLen = 15360
 local function lock(step, i, v) pressed[step] = true run(200) turn(i, v) run(1500) pressed[step] = nil run(1000) end
 local function fresh(n, div) track, name, row, division = n, "T" .. n, 1, div clips[n .. "|1"] = {} for i = 0, 5 do links[i].v = 0.35 end run(1000) end
+-- not every button is asked about on every tick, so a turn can come before the step is seen
+fresh(50, "1/16") asked = 0 run(5000)
+check(asked <= 200, "with nothing touched few buttons are asked about (" .. asked .. " in 5 s, 1600 before)")
+for step = 1, 16 do for i = 0, 5 do turn(i, 0.35) end run(1000)
+    pressed[step] = true turn(0, 0.6) run(50) turn(0, 0.9) run(1500) pressed[step] = nil run(1000) end
+local good = 0 for s = 1, 16 do if near(at(0, (s - 1) * 240), 0.9) then good = good + 1 end end
+check(good == 16 and near(at(0, 3840), 0.35), "pressed and turned at once: the lock lands on every step (" .. good .. " of 16), with the value from before")
+fresh(51, "1/16") lock(1, 0, 0.9) turn(1, 0.4) run(50) turn(1, 0.5) run(50) turn(1, 0.6) pressed[6] = true run(2000) pressed[6] = nil run(1000)
+check(at(1, 1200) == nil, "a knob turned just before the press is not a lock")
+turn(1, 0.65) run(50) turn(1, 0.7) run(100) pressed[6] = true run(400) turn(1, 0.9) run(1500) pressed[6] = nil run(1000)
+check(near(at(1, 1200), 0.9) and near(at(1, 1440), 0.7), "still turning when the step goes down: back to the value at the press")
+turn(1, 0.35) run(1000) pressed[3] = true run(500) pressed[8] = true turn(2, 0.8) run(1500) pressed[3] = nil pressed[8] = nil run(1000)
+check(near(at(2, 480), 0.8) and near(at(2, 1680), 0.8), "a second step pressed as the knob turns gets the lock too")
+-- step sizes: the step button's place in the clip follows MPC's time division
+clipLen = 15360
 for k, c in ipairs({ { "1/8", 13, 5760, 480 }, { "1/8T", 13, 3840, 320 }, { "1/16T", 5, 640, 160 }, { "1/32", 16, 1800, 120 }, { "1/4", 6, 4800, 960 }, { "1/64T", 4, 120, 40 }, { "1/2", 2, 1920, 1920 }, { "4/4 T", 2, 2560, 2560 } }) do
     fresh(20 + k, c[1]) lock(c[2], 0, 0.9)
     local back = at(0, c[3] + c[4])

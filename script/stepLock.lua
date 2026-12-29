@@ -17,7 +17,7 @@
 -- Limits: the first page of 16 steps only (any step size); plugin tracks only; the lock list lives in
 -- memory (lost when the script reloads; the events stay in the clip).
 local T = "stepLock"
-local VERSION = "v25"
+local VERSION = "v26"
 stepLock = stepLock or {}
 local P = stepLock
 
@@ -669,7 +669,10 @@ local early = {}         -- Q-Links turned before that was known
 local undone = false
 local recheck = {}       -- Q-Link -> when it moved: MPC reports a move a moment before GetValue has the new value
 local pressKey = nil     -- the clip at the last look
-local knobLook = nil     -- Force: true = a knob moved in this hold, look at all pads; false = done
+local stirred = {}       -- MPC: Q-Links that moved with no step known to be down
+local rest = {}          -- MPC: Q-Link -> its value when no step was held
+local function readRest(idx) local v = try(surface().qlinks[idx].GetValue) if v then rest[idx] = v end end
+local knobLook = nil     -- true = a knob moved in this hold, look at all pads; false = done
 local idleChange = nil   -- the clip changed with no pad down: MPC can report the note before the pad
 local onQLink
 
@@ -764,7 +767,7 @@ local function undoPresses(all)
 end
 
 function onQLink(idx, again)   -- assigns the local declared above
-    if nHeld == 0 then return end
+    if nHeld == 0 then if not FORCE then stirred[idx] = true end return end
     if not again then recheck[idx] = now() if knobLook == nil then knobLook = true end end
     dbg("knob " .. idx .. " moved; confirmed=" .. tostring(confirmed) .. " reading=" .. tostring(reading ~= nil))
     if FORCE and not confirmed then early[idx] = true dbg("knob " .. idx .. " before the clip changed") return end
@@ -854,6 +857,7 @@ function P.OnLoad()
         end)
         log("TEST HOOK on: channel 16 notes 0-15 hold steps, CC 0-15 set Q-Links")
     end
+    if not FORCE then for i = 0, nQ - 1 do readRest(i) end end
     P.timer.Start(50)
     log("loaded " .. VERSION .. " surface=" .. (surface() == mpc.controlSurface and "controlSurface" or "force") ..
         " steps=" .. (FORCE and "Force pads" or surface().stepSequencer and "buttons" or "none") .. " qlinks=" .. tostring(nQ))
@@ -874,10 +878,15 @@ local function stepDown(n)
     return ok and p == true
 end
 
--- Asking about a pad makes MPC's screen wait for one audio block (about 3 ms), so asking about all 32 on every tick made
--- the whole Force slow. A press only counts if it changes the clip, and the clip's size costs nothing to read. So the
--- pads are looked at when that changes, once more a moment later (the note can come before the pad), and at the first knob
--- turn of a hold. In between only the held pads are asked about.
+-- Asking about a pad or step button makes MPC's screen wait for one audio block (about 3 ms), so asking about all of them
+-- on every tick made the whole device slow. The clip's size costs nothing to read, and a step press often changes it. So
+-- they are all looked at when that changes, once more a moment later (the note can come before the pad), and at the first
+-- knob turn of a hold. In between only the held ones are asked about.
+-- On the Force a press only counts if it changes the clip. On an MPC it always counts, so there a few buttons are also
+-- asked about on each tick in turn, and all of them when a Q-Link moves (stirKnobs).
+local SWEEP = 2             -- buttons per tick: all 16 in 0.4 s
+local STIR_MS = 250         -- while a Q-Link keeps moving with no step held, look this often
+local sweepAt = 0
 local AGAIN_MS = 120
 local lookAgain = nil
 
@@ -891,7 +900,7 @@ local function lookAtPads(want)
         end
     end
     for n in pairs(held) do ask(n) end
-    local last = try(mpc.force.pads.LastHitPad)      -- most likely the one: saves asking about the rest
+    local last = FORCE and try(mpc.force.pads.LastHitPad)      -- most likely the one: saves asking about the rest
     if math.type(last) == "integer" and last >= 33 and last <= 64 then ask(8 * (7 - (last - 1) // 8) + (last - 1) % 8 + 1) end
     for n = 1, NSTEPS do
         if want and new >= want then break end
@@ -900,7 +909,7 @@ local function lookAtPads(want)
     return down, new
 end
 
-local function forcePads()
+local function padsDown()
     local size, was = clipSize(), pressSize
     if was and size and size ~= was and currentKey() == pressKey and not recording() then
         local want = math.abs(size - was)
@@ -915,6 +924,12 @@ local function forcePads()
     end
     local down = {}
     for n in pairs(held) do down[n] = stepDown(n) end
+    if not FORCE then
+        for _ = 1, SWEEP do
+            sweepAt = sweepAt % NSTEPS + 1
+            if down[sweepAt] == nil then down[sweepAt] = stepDown(sweepAt) end
+        end
+    end
     return down
 end
 
@@ -926,8 +941,33 @@ local function goesDown(n)
     presses[n] = { at = BAR_OFFSET + (n - 1) * stepPulses() }
 end
 
+-- MPC: a Q-Link moved and no step is known to be down. The value from before the turn is the last one read at rest.
+local freeAt = {}           -- Q-Link -> when it last moved with no step held: it was moving before the press
+local settle = {}           -- Q-Link -> when a hold ended: its value at rest has to be read again
+local stirAt = nil
+local function stirKnobs()
+    for idx, t in pairs(freeAt) do        -- GetValue follows the report by a moment, so read it again once it is still
+        if since(t) >= 300 and not stirred[idx] then freeAt[idx] = nil readRest(idx) end
+    end
+    for idx, t in pairs(settle) do
+        if since(t) >= 300 and not stirred[idx] then settle[idx] = nil readRest(idx) end
+    end
+    if not next(stirred) or (stirAt and since(stirAt) < STIR_MS) then return end
+    stirAt = now()
+    local down, new = lookAtPads()
+    if new == 0 then
+        for idx in pairs(stirred) do freeAt[idx] = now() readRest(idx) end
+        stirred = {}
+        return
+    end
+    for n = 1, NSTEPS do if down[n] and not held[n] then goesDown(n) end end
+    knobLook = false
+end
+
 function P.HandleTimer()
-    if FORCE and nHeld > 0 and knobLook then      -- before the turn is read again below, so it counts for every pad that is down
+    local before = nHeld
+    if not FORCE and nHeld == 0 then stirKnobs() end
+    if nHeld > 0 and knobLook then      -- before the turn is read again below, so it counts for every pad that is down
         knobLook = false
         local down = lookAtPads()
         for n = 1, NSTEPS do if down[n] and not held[n] then goesDown(n) end end
@@ -935,15 +975,16 @@ function P.HandleTimer()
     for idx, t in pairs(recheck) do          -- before the pads are read, so a step let go just now still counts
         if since(t) >= 30 then recheck[idx] = nil pcall(onQLink, idx, true) end
     end
-    local was = nHeld
-    local down = FORCE and forcePads()
+    local was = before
+    local down = padsDown()
     for n = 1, NSTEPS do
-        local p = vheld[n] == true
-        if not p then if down then p = down[n] == true else p = stepDown(n) end end
+        local p = down[n] == true or vheld[n] == true
         if p and not held[n] then goesDown(n)
         elseif not p and held[n] then held[n] = nil nHeld = nHeld - 1 dbg("step " .. n .. " up") end
     end
-    if nHeld == 0 and was > 0 then presses, early, confirmed, undone, knobLook = {}, {}, false, false, nil end
+    if nHeld == 0 and was > 0 then presses, early, confirmed, undone, knobLook = {}, {}, false, false, nil
+        if not FORCE then for i = 0, nQ - 1 do settle[i] = now() end end
+    end
     for i = #testQ, 1, -1 do   -- test hook: MPC reports a script-set Q-Link value a moment later
         if since(testQ[i].t) >= 250 then
             local idx = testQ[i].idx
@@ -956,6 +997,13 @@ function P.HandleTimer()
         if not reading then pcall(checkTrack) end
         local qs = surface().qlinks
         for i = 0, nQ - 1 do local ok, v = pcall(qs[i].GetValue) if ok then snap[i] = v end end
+        for idx in pairs(stirred) do          -- turned before the step was seen
+            if not freeAt[idx] then
+                if rest[idx] then snap[idx] = rest[idx] end
+                pcall(onQLink, idx)
+            end
+        end
+        stirred, freeAt = {}, {}
     end
     watchClip()
     if nHeld == 0 and since(lastPoll) >= TRACK_POLL_MS then

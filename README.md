@@ -81,8 +81,9 @@ Scripts** off and on also restarts the script, which is handy while trying versi
 - **Seeing what you do.** The script polls the step buttons
   (`mpc.controlSurface.stepSequencer.IsPressed`; on the Force the pads, `mpc.force.pads.IsPressed`) and listens to every Q-Link's value. When a Q-Link moves
   while a step is held, it remembers the step, the Q-Link's target name and the new value.
-  Asking about a pad holds up MPC's screen for about 3 ms, so on the Force the pads are only asked about after the clip has
-  changed (a step press adds or removes a note), at the first knob turn, and while held.
+  Asking about one step button or pad holds up MPC's screen for about 3 ms. So all of them are asked about only after the
+  clip has changed (a step press often adds or removes a note) and when a Q-Link starts to move; in between only the held
+  ones are, plus two others in turn on an MPC, where a press counts even if it doesn't change the clip.
 - **Finding the parameter.** MPC needs an automation number for the parameter, and the Lua API doesn't
   provide it. However, MPC stores each plugin track's Q-Link layout, with every parameter's name and
   automation number, inside the track. So the script:
