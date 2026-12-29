@@ -1,14 +1,16 @@
 -- Step Lock on a pretend Force: step pads that add or remove notes, Note mode, recording, Undo.
---   lua5.4 tests/force_test.lua   (from the repo root)
+--   lua5.4 tests/force_test.lua [0 | -1]   (from the repo root; 0 and -1: what LastHitPad answers, see hint)
 local f = assert(io.open("tests/turns_test.lua")) local head = f:read("a"):match("^(.-)%-%- TESTS") f:close()
 head = head:gsub('assert%(realLoadfile%("script/stepLock.lua"%)%)%(%)', function()
     return [[do local h = assert(io.open("script/stepLock.lua")) local src = h:read("a") h:close()
         assert(load(src, "@/sdcard/Force Documents/Devices/StepLock/stepLock.lua"))() end]] end)
-assert(load(head .. [==[
+local body = ([==[
+local asked, lastHit = 0, nil
+local hint = HINT   -- nil: LastHitPad gives nothing; 0: the pad; -1: counted from 0
 local pads, padMode, recordingNow, undo, redo = {}, "step", false, {}, {}
 local function copy() local c = {} for i, e in ipairs(clip()) do c[i] = { id = e.id, t = e.t, v = e.v } end return c end
 local function put(c) clips[track .. "|" .. row] = c end
-mpc.force = { qlinks = links, pads = { IsPressed = function(n) return pads[n] == true end } }
+mpc.force = { qlinks = links, pads = { IsPressed = function(n) asked = asked + 1 return pads[n] == true end, LastHitPad = function() return lastHit end } }
 mpc.sequencer.IsRecording = function() return recordingNow end
 mpc.commandManager = {
     CanUndo = function() return #undo > 0 end,
@@ -20,6 +22,7 @@ local STEP = { ["1/16"] = 240, ["1/8"] = 480 }
 local function notesAt(t) local k = 0 for _, e in ipairs(clip()) do if e.id == 1 and e.t == t then k = k + 1 end end return k end
 local function down(n)
     pads[PAD[n]] = true
+    if hint then lastHit = PAD[n] + hint end
     if padMode == "step" then
         undo[#undo + 1] = copy()
         local t = (n - 1) * STEP[division]
@@ -30,10 +33,13 @@ end
 local function up(n) pads[PAD[n]] = nil end
 clipLen = 7680
 clips["0|1"] = {} P.OnLoad() run(1000)
+asked = 0 run(5000) check(asked == 0, "with no pad touched the pads are not asked about (" .. asked .. ")")
 
 down(1) run(300) turn(0, 0.9) run(2500) up(1) run(500)
 check(saves == 1 and near(at(0, 0), 0.9) and notesAt(0) == 1, "an empty step: the note is added and the lock lands")
+asked = 0
 down(10) run(300) turn(0, 0.8) run(1000) up(10) run(500)
+check(asked < 150, "one lock asks about few pads (" .. asked .. ", 1152 before)")
 check(saves == 1 and near(at(0, 2160), 0.8) and notesAt(2160) == 1, "row 2, pad 2 is step 10; the next lock needs no save (" .. saves .. ")")
 down(32) run(300) turn(1, 0.7) run(1000) up(32) run(500)
 check(near(at(1, 7440), 0.7) and notesAt(7440) == 1, "row 4, last pad is step 32")
@@ -65,6 +71,9 @@ down(3) down(4) run(200) turn(4, 0.9) run(1500) up(3) up(4) run(500)
 check(near(at(4, 480), 0.9) and near(at(4, 720), 0.9) and notesAt(480) == 1 and notesAt(720) == 1, "two steps held together")
 down(3) run(200) turn(4, 0.36) run(1500) up(3) run(500)
 check(near(at(4, 480) or 0.35, 0.35) and near(at(4, 720), 0.9) and notesAt(480) == 1, "turning back to normal removes one lock and keeps the note")
+down(22) run(200) down(24) table.remove(clip(), 1) run(200)      -- a press that leaves the event count as it was
+turn(2, 0.9) run(1500) up(22) up(24) run(500)
+check(near(at(2, 21 * 240), 0.9) and near(at(2, 23 * 240), 0.9), "a second step the event count did not show still locks")
 division = "1/8" down(9) run(300) turn(0, 0.6) run(2500) up(9) run(500) division = "1/16"
 check(near(at(0, 3840), 0.6), "1/8: pad 9 is the start of bar 2")
 local before15, before16 = notesAt(14 * 240), notesAt(15 * 240)
@@ -76,4 +85,5 @@ local s0 = saves track, name = 9, "Main" clips["9|1"] = {} run(1000) links[0].Ta
 playing = true down(1) run(200) for i = 1, 5 do turn(0, i / 10) run(100) end up(1) run(500) playing = false
 check(saves == s0, "the moving PLAYHEAD Q-Link never saves the track") links[0].TargetName.value = NAMES[1]
 rawprint(fails == 0 and "PASSED" or "FAILED") os.exit(fails == 0 and 0 or 1)
-]==], "=force_test"))()
+]==])
+for _, h in ipairs(arg[1] and { arg[1] } or { "nil" }) do assert(load(head .. body:gsub("HINT", h, 1), "=force_test"))() end
